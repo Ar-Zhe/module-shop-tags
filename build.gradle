@@ -1,0 +1,156 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.144'
+}
+
+version = mod_version
+group = 'cn.autoforged.module_shop_tags'
+base { archivesName = 'module_shop_tags' }
+
+// Mojang 在 1.21.1 面向玩家发布 Java 21，模组同样以 Java 21 为目标。
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+sourceSets.main.resources {
+    exclude '**/*.bbmodel'
+    exclude '**/.cache'
+    exclude '**/.cache/**'
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+// ===================== 模块商店依赖 =====================//
+// 只对模块商店的公共 API jar 编译（附属只能通过公共 API 接入主模组）。按优先级：
+//   1. -Pmodule_shop_api_jar=<文件>（运行用的完整 jar 可用 -Pmodule_shop_jar=<文件>）
+//   2. -Pmodule_shop_root=<模块商店主仓库目录>：用其 build/libs/module_shop-<版本>[-api].jar
+//   3. 默认：本项目 libs/ 下的 module_shop-<版本>-api.jar；缺失时从 ../Module-Shop/build/libs 复制一次
+def shopVersion = project.module_shop_version.toString()
+def pick = { String key, String fallback -> (project.findProperty(key) ?: fallback).toString() }
+def shopRootProp = project.findProperty('module_shop_root')
+def shopLibs = shopRootProp ? new File(file(shopRootProp.toString()), 'build/libs') : file('libs')
+def shopApiJar = pick('module_shop_api_jar', new File(shopLibs, "module_shop-${shopVersion}-api.jar").path)
+def shopJar = pick('module_shop_jar', new File(shopLibs, "module_shop-${shopVersion}.jar").path)
+
+tasks.named('compileJava').configure {
+    doFirst {
+        def apiFile = new File(shopApiJar)
+        if (!apiFile.isFile() && !shopRootProp) {
+            def sibling = file("../Module-Shop/build/libs/module_shop-${shopVersion}-api.jar")
+            if (sibling.isFile()) {
+                apiFile.parentFile.mkdirs()
+                apiFile.bytes = sibling.bytes
+            }
+        }
+        if (!apiFile.isFile()) {
+            throw new GradleException("找不到模块商店公共 API jar：${shopApiJar}\n" +
+                    "请把 module_shop-${shopVersion}-api.jar 放进 libs/，或用 -Pmodule_shop_root=<模块商店仓库目录>。")
+        }
+    }
+}
+
+configurations {
+    localRuntime
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+// AtomLib 客户端 UI 前置（版本固定、自动下载与 SHA-256 校验），详见 gradle/atomlib.gradle。
+apply from: 'gradle/atomlib.gradle'
+
+repositories {
+    // 离线环境无法访问 maven.neoforged.net 时，jqwik 等测试依赖从本地缓存仓库解析；
+    // 目录不存在则跳过，联网环境仍走 Maven Central。
+    def localRepo = rootProject.file('libs/maven')
+    if (localRepo.isDirectory()) {
+        maven {
+            name = 'localBundled'
+            url = localRepo.toURI()
+        }
+    }
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly files(shopApiJar)
+    // 单元测试要直接断言主模组公共 API 的判定类型（AccessDecision/AccessState），
+    // 因此测试编译期与运行期都需要这份 API jar；主源码仍只 compileOnly，不打包。
+    testImplementation files(shopApiJar)
+    // 判定结果里的锁定提示是 Minecraft 的 Component；MDG 只把 MC 放进 main 的 compileOnly，
+    // 测试要断言提示内容就得拿到同一份类路径（编译期与运行期各加一次）。
+    testCompileOnly files(sourceSets.main.compileClasspath)
+    testRuntimeOnly files(sourceSets.main.compileClasspath)
+    if (new File(shopJar).isFile()) {
+        localRuntime files(shopJar)
+    }
+
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // 属性测试（design 约定的 Property 1-14）。
+    // 只取 api/engine 两个真实产物；1.8.4 的聚合包在离线仓库里没有可用 jar。
+    testImplementation 'net.jqwik:jqwik-api:1.8.4'
+    testRuntimeOnly 'net.jqwik:jqwik-engine:1.8.4'
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+    // 生产代码用 slf4j 记日志；单元测试不启动游戏，必须自己提供 API（无绑定，走 NOP 实现）。
+    testImplementation 'org.slf4j:slf4j-api:2.0.17'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+// 资源模板里的中文（模组显示名等）必须按 UTF-8 读写，否则在默认 GBK 的 Windows 上会写成非法字节。
+tasks.withType(ProcessResources).configureEach {
+    filteringCharset = 'UTF-8'
+}
+
+// neoforge.mods.toml 用模板展开版本号（与主模组同一写法）。
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            neo_version_range      : neo_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            module_shop_version    : module_shop_version,
+            atomlib_version_range  : atomlibVersionRange,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.named('test') {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'failed', 'skipped'
+        exceptionFormat 'full'
+    }
+}
