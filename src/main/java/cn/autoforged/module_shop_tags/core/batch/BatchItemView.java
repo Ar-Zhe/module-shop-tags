@@ -15,7 +15,7 @@ import java.util.Set;
  * @param tags        该商品当前已有的标签
  */
 public record BatchItemView(String entryId, String displayName, String itemId, String category,
-                            Set<TagKey> tags) {
+                            Set<TagKey> tags, String strategy) {
 
     public BatchItemView {
         entryId = entryId == null ? "" : entryId.trim();
@@ -31,5 +31,6 @@ public record BatchItemView(String entryId, String displayName, String itemId, S
             }
         }
         tags = Collections.unmodifiableSet(copy);
+        strategy = strategy == null || strategy.isBlank() ? "lock_if_unmet" : strategy;
     }
 }

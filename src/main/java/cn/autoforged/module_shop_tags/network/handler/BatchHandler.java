@@ -59,7 +59,7 @@ public final class BatchHandler {
         }
     }
 
-    private static void sendList(ServerPlayer player, ShopScopeRef scope) {
+    static void sendList(ServerPlayer player, ShopScopeRef scope) {
         TagStorage.installCatalogIndex();
         CompoundTag out = new CompoundTag();
         out.putString("kind", "batch_list");
@@ -73,6 +73,7 @@ public final class BatchHandler {
             entry.putString("name", view.stack().getHoverName().getString());
             entry.putString("item", itemId);
             entry.putString("category", ItemFilter.namespaceOf(itemId));
+            entry.putString("strategy", TagStorage.bindings().strategyOf(view.entryId()).key());
             ListTag tags = new ListTag();
             for (TagKey key : TagStorage.bindings().tagsOf(view.entryId())) {
                 tags.add(StringTag.valueOf(key.id()));

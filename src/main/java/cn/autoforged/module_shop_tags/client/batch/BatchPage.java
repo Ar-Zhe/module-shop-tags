@@ -53,10 +53,36 @@ public final class BatchPage implements AddonPage {
     private static final float ROW_H = 12.0F;
     private static final float ICON = 11.0F;
     private static final int TAG_ROW = 16;
-    private static final String[] HEADS = {"", "商品", "物品", "分类", "标签"};
+    private static final String[] HEADS = {"", "商品", "物品", "分类", "标签", "显示状态"};
     private static final Text.Align[] ALIGNS = {
-            Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT
+            Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT
     };
+
+    /** 该行在「不满足条件时」的处理方式（未绑标签 → 无限制）。展示配置值，不是实时判定。 */
+    private static String strategyLabel(BatchItemView item) {
+        if (item.tags().isEmpty()) {
+            return Component.translatableWithFallback("gui.module_shop_tags.batch.state.none", "无限制").getString();
+        }
+        return switch (item.strategy()) {
+            case "show_if_match" -> Component.translatableWithFallback(
+                    "gui.module_shop_tags.batch.state.show", "满足显现").getString();
+            case "hide_if_unmet" -> Component.translatableWithFallback(
+                    "gui.module_shop_tags.batch.state.hide", "不满足隐藏").getString();
+            default -> Component.translatableWithFallback(
+                    "gui.module_shop_tags.batch.state.lock", "不满足锁定").getString();
+        };
+    }
+
+    private static int strategyColor(BatchItemView item) {
+        if (item.tags().isEmpty()) {
+            return ShopTheme.text3();
+        }
+        return switch (item.strategy()) {
+            case "show_if_match" -> ShopTheme.green();
+            case "hide_if_unmet" -> ShopTheme.text3();
+            default -> ShopTheme.text();
+        };
+    }
 
 
     private static final EnumMap<ShopScopeRef, SelectionModel> SELECTIONS = new EnumMap<>(ShopScopeRef.class);
@@ -156,7 +182,8 @@ public final class BatchPage implements AddonPage {
         if (this.cachedRevision != ClientBatchState.revision() || this.cachedScope != ClientBatchState.scope()) {
             List<BatchItemView> out = new ArrayList<>();
             for (ClientBatchState.Row row : ClientBatchState.rows()) {
-                out.add(new BatchItemView(row.entryId(), row.displayName(), row.itemId(), row.category(), row.tags()));
+                out.add(new BatchItemView(row.entryId(), row.displayName(), row.itemId(), row.category(), row.tags(),
+                        row.strategy()));
             }
             this.cachedRows = List.copyOf(out);
             this.cachedRevision = ClientBatchState.revision();
@@ -278,7 +305,7 @@ public final class BatchPage implements AddonPage {
         int to = Math.min(visible.size(), from + rowsFit);
         List<BatchItemView> pageRows = visible.subList(from, to);
 
-        float[][] cols = V2.columns(x, tableW, 8, 6, 22, 0, 150, 88, 120);
+        float[][] cols = V2.columns(x, tableW, 8, 6, 22, 0, 150, 88, 120, 100);
         V2.tableHead(c, x, listY, tableW, cols, HEADS, ALIGNS, -1, false);
         float ry = listY + V2.HEAD;
         if (pageRows.isEmpty()) {
@@ -312,6 +339,7 @@ public final class BatchPage implements AddonPage {
             V2.text(c, item.itemId(), V2.FS_S, ShopTheme.text3(), cols[2][0], cy, cols[2][1], Text.Align.LEFT);
             V2.text(c, item.category(), V2.FS_S, ShopTheme.text3(), cols[3][0], cy, cols[3][1], Text.Align.LEFT);
             V2.text(c, tagSummary(item.tags()), V2.FS_S, ShopTheme.text2(), cols[4][0], cy, cols[4][1], Text.Align.LEFT);
+            V2.text(c, strategyLabel(item), V2.FS_S, strategyColor(item), cols[5][0], cy, cols[5][1], Text.Align.LEFT);
             this.rowRects.add(new float[]{x, ry, tableW, ROW_H, from + this.rowRects.size()});
             ry += ROW_H;
         }

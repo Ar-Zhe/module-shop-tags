@@ -5,7 +5,9 @@ plugins {
 
 version = "${mod_version}-forge-${minecraft_version}"
 group = 'cn.autoforged.module_shop_tags'
-base { archivesName = 'module_shop_tags' }
+// 产物名带上平台与游戏版本；因是 Forge 分支用 Forge 标识。不带模组版本号。
+base { archivesName = 'Module-Shop-Tags-Forge-1.20.1' }
+tasks.withType(org.gradle.jvm.tasks.Jar).configureEach { archiveVersion = '' }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 

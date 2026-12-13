@@ -54,6 +54,15 @@ public final class BindingRepository implements BatchStore {
     private final StorageIO io;
     private final Path file;
     private final Map<String, Binding> bindings = new LinkedHashMap<>();
+
+    /** 该商品当前的不满足策略；无绑定回退默认（批改页「显示状态」列用）。 */
+    public synchronized DisplayStrategy strategyOf(String entryId) {
+        if (entryId == null) {
+            return DisplayStrategy.DEFAULT;
+        }
+        Binding binding = this.bindings.get(entryId.trim());
+        return binding == null ? DisplayStrategy.DEFAULT : binding.strategy();
+    }
     private EntryScopeIndex scopeIndex = ALL_SCOPES;
     private boolean dirty;
     private long version;
