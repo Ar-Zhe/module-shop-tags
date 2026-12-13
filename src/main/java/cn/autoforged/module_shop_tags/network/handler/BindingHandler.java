@@ -131,6 +131,11 @@ public final class BindingHandler {
             }
         }
         sendResult(player, updated > 0 ? "" : "unchanged", updated, failures, condition, strategy);
+        if (updated > 0) {
+            // 与批量套用一致：条件绑定成功后回推新列表，
+            // 否则列表里的标签列与「显示状态」列还是旧值，得手动点刷新。
+            BatchHandler.sendList(player, scope);
+        }
     }
 
     private static void sendResult(ServerPlayer player, String error, int updated, List<String> failures,

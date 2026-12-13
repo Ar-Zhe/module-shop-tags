@@ -28,8 +28,6 @@ public final class TagAdminPage implements AddonPage {
             "gui.module_shop_tags.admin.tab.dimension"
     };
     private static final float TAB_H = 18.0F;
-    /** 内嵌页底部原本留出一截空白，和「每日商店」管理列表对齐后向下补足。 */
-    private static final float PAGE_EXTRA = 32.0F;
 
     private final AddonPage[] pages = {new TagPanelPage(), new BatchPage(), new DimensionPage()};
     private final List<float[]> tabRects = new ArrayList<>();
@@ -58,9 +56,16 @@ public final class TagAdminPage implements AddonPage {
         }
     }
 
+    /**
+     * 子页可用高度 = 整帧高度减去页签条与间距，正好等于可视区。
+     *
+     * <p>教训：这里曾写成 {@code + PAGE_EXTRA}(32px) 想把底部空白补满，结果子页比可视区高 32px，
+     * 保存 / 删除 / 关闭三个按钮被挤出屏幕；改成 {@code - PAGE_EXTRA} 又会裁掉一截列表。
+     * 只有「正好等于可用高度」才是对的，不要再加减任何补偿值。</p>
+     */
     private AddonFrame body(AddonFrame f) {
         return new AddonFrame(f.host(), f.x(), f.y() + TAB_H + 6.0F, f.w(),
-                Math.max(40.0F, f.h() - TAB_H - 6.0F + PAGE_EXTRA), f.mouseX(), f.mouseY(), f.dtMs());
+                Math.max(40.0F, f.h() - TAB_H - 6.0F), f.mouseX(), f.mouseY(), f.dtMs());
     }
 
     private void switchTo(int index) {

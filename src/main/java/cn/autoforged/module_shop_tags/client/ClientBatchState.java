@@ -18,7 +18,8 @@ import net.minecraft.nbt.Tag;
 public final class ClientBatchState {
 
     /** 一行商品：与服务端 {@code batch_list} 的 entries 一一对应。 */
-    public record Row(String entryId, String displayName, String itemId, String category, Set<TagKey> tags) {
+    public record Row(String entryId, String displayName, String itemId, String category, Set<TagKey> tags,
+                      String strategy) {
 
         public Row {
             entryId = entryId == null ? "" : entryId;
@@ -26,6 +27,8 @@ public final class ClientBatchState {
             itemId = itemId == null ? "" : itemId;
             category = category == null ? "" : category;
             tags = tags == null ? Set.of() : Set.copyOf(tags);
+            // 缺省与新建绑定一致：先列出并锁定，避免商品凭空消失。
+            strategy = strategy == null || strategy.isBlank() ? "lock_if_unmet" : strategy;
         }
     }
 
@@ -100,7 +103,7 @@ public final class ClientBatchState {
                 }
             }
             parsedRows.add(new Row(entry.getString("entryId"), entry.getString("name"),
-                entry.getString("item"), entry.getString("category"), tags));
+                entry.getString("item"), entry.getString("category"), tags, entry.getString("strategy")));
         }
         scope = parsed;
         rows = List.copyOf(parsedRows);

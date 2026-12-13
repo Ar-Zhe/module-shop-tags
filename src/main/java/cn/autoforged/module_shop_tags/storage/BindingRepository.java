@@ -54,6 +54,20 @@ public final class BindingRepository implements BatchStore {
     private final StorageIO io;
     private final Path file;
     private final Map<String, Binding> bindings = new LinkedHashMap<>();
+
+    /**
+     * 该商品当前配置的「不满足条件时」策略；没有绑定时回退默认值。
+     *
+     * <p>批改页用它显示每件商品到底是「满足显现 / 不满足锁定 / 不满足隐藏」，
+     * 让管理员在批量套用前能一眼分辨现状（需求 10.3/10.4/10.5 的可视化）。
+     */
+    public synchronized DisplayStrategy strategyOf(String entryId) {
+        if (entryId == null) {
+            return DisplayStrategy.DEFAULT;
+        }
+        Binding binding = this.bindings.get(entryId.trim());
+        return binding == null ? DisplayStrategy.DEFAULT : binding.strategy();
+    }
     private EntryScopeIndex scopeIndex = ALL_SCOPES;
     private boolean dirty;
     private long version;

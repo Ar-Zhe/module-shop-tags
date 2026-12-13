@@ -59,7 +59,8 @@ public final class BatchHandler {
         }
     }
 
-    private static void sendList(ServerPlayer player, ShopScopeRef scope) {
+    /** 回推当前范围的商品列表（批量套用与条件绑定共用，保证界面无需手动刷新）。 */
+    static void sendList(ServerPlayer player, ShopScopeRef scope) {
         TagStorage.installCatalogIndex();
         CompoundTag out = new CompoundTag();
         out.putString("kind", "batch_list");
@@ -73,6 +74,8 @@ public final class BatchHandler {
             entry.putString("name", view.stack().getHoverName().getString());
             entry.putString("item", itemId);
             entry.putString("category", ItemFilter.namespaceOf(itemId));
+            // 该商品当前的不满足策略：批改页显示「满足显现 / 不满足锁定 / 不满足隐藏」用。
+            entry.putString("strategy", TagStorage.bindings().strategyOf(view.entryId()).key());
             ListTag tags = new ListTag();
             for (TagKey key : TagStorage.bindings().tagsOf(view.entryId())) {
                 tags.add(StringTag.valueOf(key.id()));
