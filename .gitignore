@@ -1,34 +1,21 @@
-### Gradle ###
-.gradle/
+# 构建产物
 build/
-!gradle/wrapper/gradle-wrapper.jar
+.gradle/
+out/
+bin/
 
-### IntelliJ IDEA ###
+# 本地依赖与测试缓存（构建前需按 gradle.properties 内的版本/哈希放入 api jar 与 atomlib jar）
+libs/
+
+# IDE
 .idea/
 *.iml
-out/
-
-.run/
-
-### VS Code ###
 .vscode/
 
-### Mac OS ###
-.DS_Store
-
-### Minecraft Modding ###
+# 日志与临时文件
+logs/
 run/
-**/src/generated/**/.cache/
-repo/
-
-### 主模组 API jar（构建时自动复制，不入库） ###
-libs/*.jar
-### 本地离线 Maven 缓存（第三方二进制，不入库） ###
-libs/maven/
-
-### AtomLib 本地 Maven 输入（gradle/atomlib.gradle 自动下载） ###
-.atomlib/
-
-### 测试日志 ###
-/logs/
+*.log
+jars/
+build-recheck.log
 .jqwik-database

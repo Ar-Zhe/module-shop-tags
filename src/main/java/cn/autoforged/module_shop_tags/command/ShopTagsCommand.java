@@ -6,6 +6,8 @@ import cn.autoforged.module_shop_tags.ModuleShopTags;
 import cn.autoforged.module_shop_tags.bridge.CompatBootstrap;
 import cn.autoforged.module_shop_tags.bridge.TagAccessPolicy;
 import cn.autoforged.module_shop_tags.cache.PlayerTagCache;
+import cn.autoforged.module_shop_tags.compat.ProviderRegistry;
+import cn.autoforged.module_shop_tags.core.cache.TagCacheCore;
 import cn.autoforged.module_shop_tags.core.access.Binding;
 import cn.autoforged.module_shop_tags.core.batch.ShopScopeRef;
 import cn.autoforged.module_shop_tags.core.expr.ConditionInspector;
@@ -25,16 +27,16 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
 
 /**
  * {@code /shoptags} 诊断命令（OP 2 级，需求 7.5/15.6）。
  *
  * <p>输出分页，单页最多 {@link #PAGE_SIZE} 行；默认只给出摘要，不刷屏。</p>
  */
-@EventBusSubscriber(modid = ModuleShopTags.MODID)
+@Mod.EventBusSubscriber(modid = ModuleShopTags.MODID)
 public final class ShopTagsCommand {
 
     private static final int PAGE_SIZE = 20;
@@ -94,6 +96,15 @@ public final class ShopTagsCommand {
         BindingRepository repository = TagStorage.bindings();
         source.sendSuccess(() -> Component.literal("bindings: " + repository.bindings().size()
                 + "  version: " + repository.version()), false);
+        TagCacheCore.Stats cache = PlayerTagCache.stats();
+        source.sendSuccess(() -> Component.literal("cache: hits=" + cache.hits() + " misses=" + cache.misses()
+                + " forced=" + cache.forced() + " computes=" + cache.computes() + " invalidations="
+                + cache.invalidations() + " invalidateAlls=" + cache.invalidateAlls() + " cached=" + cache.cached()),
+                false);
+        ProviderRegistry.ScanStats scans = ProviderRegistry.stats();
+        source.sendSuccess(() -> Component.literal("scans: player=" + scans.playerScans() + " item=" + scans.itemScans()
+                + " failures=" + scans.failures() + " lastTags=" + scans.lastTags() + " lastMs="
+                + (scans.lastNanos() / 1_000_000L)), false);
         source.sendSuccess(() -> Component.literal("files: " + TagStorage.io().root()), false);
         return Command.SINGLE_SUCCESS;
     }

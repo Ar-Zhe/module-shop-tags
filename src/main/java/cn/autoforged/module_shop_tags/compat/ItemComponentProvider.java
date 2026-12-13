@@ -4,17 +4,19 @@ import cn.autoforged.module_shop_tags.core.model.TagKey;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Set;
-import net.minecraft.core.component.TypedDataComponent;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NumericTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 
 /**
- * 物品 Data Components 来源，只在物品维度生效（{@link TagProvider#rawTagsOf}）。
+ * 物品 NBT 来源，只在物品维度生效（{@link TagProvider#rawTagsOf}）。
  *
- * <p>组件存在记 {@code <组件 ID>}；布尔/数字/字符串组件额外记 {@code <组件 ID>=<值>}。
- * 复合组件只记存在，不展开值，避免把整棵 NBT 变成标签。</p>
+ * <p>1.20.1 没有 Data Components，这里读取 {@code ItemStack.getTag()} 的顶层键：
+ * 键存在记 {@code <键>}；数字/字符串额外记 {@code <键>=<值>}。复合/列表只记存在，
+ * 不展开值，避免把整棵 NBT 变成标签。</p>
  */
 public final class ItemComponentProvider implements TagProvider {
 
@@ -32,25 +34,23 @@ public final class ItemComponentProvider implements TagProvider {
         if (stack == null || stack.isEmpty()) {
             return Set.of();
         }
+        CompoundTag tag = stack.getTag();
+        if (tag == null) {
+            return Set.of();
+        }
         Set<TagKey> out = new LinkedHashSet<>();
-        for (TypedDataComponent<?> component : stack.getComponents()) {
-            ResourceLocation id = BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(component.type());
-            if (id == null) {
-                continue;
-            }
-            String key = id.toString();
+        for (String key : tag.getAllKeys()) {
             out.add(TagKey.of(SOURCE, key));
-            Object value = component.value();
-            if (value instanceof Boolean flag) {
-                if (flag) {
-                    out.add(TagKey.of(SOURCE, key + "=true"));
-                }
-            } else if (value instanceof Number || value instanceof String) {
-                String text = String.valueOf(value).trim();
-                if (!text.isEmpty()) {
-                    out.add(TagKey.of(SOURCE, key + "=" + (text.length() <= MAX_VALUE ? text
-                            : text.substring(0, MAX_VALUE))));
-                }
+            Tag value = tag.get(key);
+            String text = null;
+            if (value instanceof NumericTag numeric) {
+                text = numeric.getAsString();
+            } else if (value instanceof StringTag string) {
+                text = string.getAsString();
+            }
+            if (text != null && !text.isEmpty()) {
+                out.add(TagKey.of(SOURCE, key + "=" + (text.length() <= MAX_VALUE ? text
+                        : text.substring(0, MAX_VALUE))));
             }
         }
         return out;

@@ -14,14 +14,15 @@ import cn.autoforged.module_shop_tags.core.batch.ItemFailure;
 import cn.autoforged.module_shop_tags.core.batch.ItemFilter;
 import cn.autoforged.module_shop_tags.core.batch.SelectionModel;
 import cn.autoforged.module_shop_tags.core.batch.ShopScopeRef;
-import cn.autoforged.module_shop_tags.core.expr.ConditionLimits;
+import cn.autoforged.module_shop_tags.core.expr.AndNode;
 import cn.autoforged.module_shop_tags.core.expr.ConditionNode;
-import cn.autoforged.module_shop_tags.core.expr.ConditionValidator;
+import cn.autoforged.module_shop_tags.core.expr.TagNode;
 import cn.autoforged.module_shop_tags.core.model.TagKey;
 import cn.autoforged.module_shop_tags.storage.codec.ConditionCodec;
 import cn.autoforged.module_shop.api.client.AddonFrame;
 import cn.autoforged.module_shop.api.client.AddonPage;
 import cn.autoforged.module_shop.api.client.AddonPageHost;
+import cn.autoforged.module_shop.api.client.ShopTheme;
 import cn.autoforged.module_shop.client.ui.render.Draw;
 import cn.autoforged.module_shop.client.ui.render.Text;
 import cn.autoforged.module_shop.client.ui.v2.V2;
@@ -29,10 +30,16 @@ import cn.autoforged.module_shop.client.ui.widget.SkiaTextField;
 import io.github.humbleui.skija.Canvas;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 /**
  * 批量打标签页（UI v2 版）：分页列表 + 跨页选区 + 操作面板 + 预览 + 二次确认 + 结果。
@@ -42,19 +49,15 @@ import net.minecraft.network.chat.Component;
  */
 public final class BatchPage implements AddonPage {
 
-    private static final int ROWS_PER_PAGE = 10;
+    private static final int SCROLL_ROWS = 3;
+    private static final float ROW_H = 12.0F;
+    private static final float ICON = 11.0F;
     private static final int TAG_ROW = 16;
     private static final String[] HEADS = {"", "商品", "物品", "分类", "标签"};
     private static final Text.Align[] ALIGNS = {
             Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT, Text.Align.LEFT
     };
 
-    private static final int TEXT = 0xFFE6E6E6;
-    private static final int TEXT_2 = 0xFF9AA0A6;
-    private static final int TEXT_3 = 0xFF6B7280;
-    private static final int OK = 0xFF3DD68C;
-    private static final int WARN = 0xFFF0A02A;
-    private static final int DANGER = 0xFFE5484D;
 
     private static final EnumMap<ShopScopeRef, SelectionModel> SELECTIONS = new EnumMap<>(ShopScopeRef.class);
     private static final LinkedHashSet<TagKey> CHOSEN = new LinkedHashSet<>();
@@ -65,17 +68,25 @@ public final class BatchPage implements AddonPage {
     private AddonPageHost host;
     private SkiaTextField search;
     private String query = "";
-    private int page;
+    private int listScroll;
+    private int listRows = 10;
+    private float listX, listY, listW, listH;
+    private final Map<String, ItemStack> iconCache = new HashMap<>();
     private int tagScroll;
     private boolean armed;
     private List<BatchItemView> cachedRows = List.of();
     private int cachedRevision = -1;
     private ShopScopeRef cachedScope;
-    private SkiaTextField condField;
     private SkiaTextField lockField;
+    private final LinkedHashSet<TagKey> bindTags = new LinkedHashSet<>();
+    private boolean bindAdvanced;
+    private int bindTagScroll;
+    private float bindListX, bindListY, bindListW, bindListH;
+    private final List<float[]> bindTagRects = new ArrayList<>();
     private int panelTab;
     private DisplayStrategy bindStrategy = DisplayStrategy.DEFAULT;
     private long syncedBindingRevision = -1;
+    private String syncedBindingEntry;
 
     // 本帧命中区
     private final List<float[]> scopeBtns = new ArrayList<>();
@@ -131,18 +142,13 @@ public final class BatchPage implements AddonPage {
                 .fontSize(V2.FS_S)
                 .onChange(value -> {
                     this.query = value == null ? "" : value;
-                    this.page = 0;
+                    this.listScroll = 0;
                 });
         host.registerInput(this.search.editBox());
-        this.condField = new SkiaTextField(host.screen(), host.font(), 512)
-                .placeholder(tr("gui.module_shop_tags.binding.condition_hint"))
-                .clearable(true)
-                .fontSize(V2.FS_S);
         this.lockField = new SkiaTextField(host.screen(), host.font(), 120)
                 .placeholder(tr("gui.module_shop_tags.binding.reason_hint"))
                 .clearable(true)
                 .fontSize(V2.FS_S);
-        host.registerInput(this.condField.editBox());
         host.registerInput(this.lockField.editBox());
     }
 
@@ -206,15 +212,14 @@ public final class BatchPage implements AddonPage {
 
         SelectionModel model = selection();
         float headerCy = y + V2.CTRL / 2 + 2;
-        V2.bold(c, tr("gui.module_shop_tags.batch.title"), V2.FS_T, TEXT, x, headerCy, 120.0F, Text.Align.LEFT);
+        V2.bold(c, tr("gui.module_shop_tags.batch.title"), V2.FS_T, ShopTheme.text(), x, headerCy, 120.0F, Text.Align.LEFT);
 
         float bx = x + Math.max(96.0F, V2.width(tr("gui.module_shop_tags.batch.title"), V2.FS_T, true) + 10.0F);
         for (ShopScopeRef value : ShopScopeRef.values()) {
             String label = tr(scopeKey(value));
             float bw = Math.max(56.0F, V2.buttonWidth(label) + 14.0F);
             this.scopeBtns.add(new float[]{bx, y + 2, bw, V2.CTRL});
-            V2.button(c, label, value == scope ? V2.Btn.PRIMARY : V2.Btn.GHOST, bx, y + 2, bw, V2.CTRL,
-                    hit(f, bx, y + 2, bw, V2.CTRL) ? 1.0F : 0.0F);
+            choiceButton(c, f, label, value == scope, bx, y + 2, bw, V2.CTRL);
             bx += bw + 4;
         }
 
@@ -223,8 +228,8 @@ public final class BatchPage implements AddonPage {
         float refreshW = Math.max(56.0F, V2.buttonWidth(tr("gui.module_shop_tags.refresh")) + 14.0F);
         this.btnUndo = new float[]{x + w - undoW, y + 2, undoW, V2.CTRL};
         this.btnRefresh = new float[]{x + w - undoW - refreshW - 6, y + 2, refreshW, V2.CTRL};
-        V2.button(c, tr("gui.module_shop_tags.refresh"), V2.Btn.GHOST, this.btnRefresh[0], this.btnRefresh[1],
-                this.btnRefresh[2], this.btnRefresh[3], hit(f, this.btnRefresh) ? 1.0F : 0.0F);
+        ghostButton(c, f, tr("gui.module_shop_tags.refresh"), this.btnRefresh[0], this.btnRefresh[1],
+                this.btnRefresh[2], this.btnRefresh[3]);
         boolean canUndo = ClientBatchState.undoDepth() > 0;
         V2.button(c, tr("gui.module_shop_tags.batch.undo"), canUndo ? V2.Btn.NORMAL : V2.Btn.DISABLED,
                 this.btnUndo[0], this.btnUndo[1], this.btnUndo[2], this.btnUndo[3], hit(f, this.btnUndo) ? 1.0F : 0.0F);
@@ -248,73 +253,100 @@ public final class BatchPage implements AddonPage {
         this.btnSelectAll = new float[]{x, chipY, cw1, chipH};
         this.btnClear = new float[]{x + cw1 + 4, chipY, cw2, chipH};
         this.btnOnlySelected = new float[]{x + cw1 + cw2 + 8, chipY, cw3, chipH};
-        V2.button(c, selectAllLabel, V2.Btn.GHOST, this.btnSelectAll[0], this.btnSelectAll[1], cw1, chipH,
-                hit(f, this.btnSelectAll) ? 1.0F : 0.0F);
-        V2.button(c, clearLabel, V2.Btn.GHOST, this.btnClear[0], this.btnClear[1], cw2, chipH,
-                hit(f, this.btnClear) ? 1.0F : 0.0F);
-        V2.button(c, onlyLabel, onlySelected ? V2.Btn.PRIMARY : V2.Btn.GHOST, this.btnOnlySelected[0],
-                this.btnOnlySelected[1], cw3, chipH, hit(f, this.btnOnlySelected) ? 1.0F : 0.0F);
+        ghostButton(c, f, selectAllLabel, this.btnSelectAll[0], this.btnSelectAll[1], cw1, chipH);
+        ghostButton(c, f, clearLabel, this.btnClear[0], this.btnClear[1], cw2, chipH);
+        choiceButton(c, f, onlyLabel, onlySelected, this.btnOnlySelected[0],
+                this.btnOnlySelected[1], cw3, chipH);
         float searchW = Math.max(96.0F, Math.min(168.0F, tableW * 0.28F));
         if (this.search != null) {
-            this.search.render(c, x + tableW - searchW, chipY, searchW);
+            this.search.bounds(x + tableW - searchW, chipY, searchW, V2.CTRL).render(c, f.mouseX(), f.mouseY(), f.dtMs());
         }
 
         List<BatchItemView> visible = visibleRows();
-        int pages = Math.max(1, (visible.size() + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE);
-        if (this.page >= pages) {
-            this.page = pages - 1;
-        }
-        if (this.page < 0) {
-            this.page = 0;
-        }
-        int from = this.page * ROWS_PER_PAGE;
-        int to = Math.min(visible.size(), from + ROWS_PER_PAGE);
-        List<BatchItemView> pageRows = visible.subList(from, to);
 
         float listY = chipY + chipH + 6;
-        float listH = Math.max(V2.ROW * 2, this.panelH - (listY - this.panelY) - V2.FOOT - 22);
+        float listH = Math.max(ROW_H * 2, this.panelH - (listY - this.panelY) - V2.FOOT - 4);
+        this.listX = x;
+        this.listY = listY;
+        this.listW = tableW;
+        this.listH = listH;
+        int rowsFit = Math.max(1, (int) ((listH - V2.HEAD) / ROW_H));
+        this.listRows = rowsFit;
+        int maxScroll = Math.max(0, visible.size() - rowsFit);
+        this.listScroll = Math.max(0, Math.min(this.listScroll, maxScroll));
+        int from = this.listScroll;
+        int to = Math.min(visible.size(), from + rowsFit);
+        List<BatchItemView> pageRows = visible.subList(from, to);
+
         float[][] cols = V2.columns(x, tableW, 8, 6, 22, 0, 150, 88, 120);
         V2.tableHead(c, x, listY, tableW, cols, HEADS, ALIGNS, -1, false);
         float ry = listY + V2.HEAD;
         if (pageRows.isEmpty()) {
-            V2.empty(c, tr("gui.module_shop_tags.batch.empty"), x, ry, tableW, Math.max(V2.ROW, listH - V2.HEAD));
+            V2.empty(c, tr("gui.module_shop_tags.batch.empty"), x, ry, tableW, Math.max(ROW_H, listH - V2.HEAD));
         }
         for (BatchItemView item : pageRows) {
             boolean hovered = f.mouseX() >= x && f.mouseX() < x + tableW
-                    && f.mouseY() >= ry && f.mouseY() < ry + V2.ROW;
+                    && f.mouseY() >= ry && f.mouseY() < ry + ROW_H;
             boolean selected = model.isSelected(item.entryId());
             if (hovered) {
-                Draw.fill(c, x - 2, ry, tableW + 4, V2.ROW, 3.0F, 0x18FFFFFF);
+                Draw.fill(c, x - 2, ry, tableW + 4, ROW_H, 3.0F, 0x18FFFFFF);
             }
             if (selected) {
-                Draw.fill(c, x - 2, ry, 2.0F, V2.ROW, 1.0F, OK);
+                Draw.fill(c, x - 2, ry, 2.0F, ROW_H, 1.0F, ShopTheme.green());
             }
-            float cy = ry + V2.ROW / 2;
-            Draw.stroke(c, cols[0][0] + 2, cy - 5, 10, 10, 2.0F, 1.0F, selected ? OK : TEXT_3);
+            float cy = ry + ROW_H / 2;
+            Draw.stroke(c, cols[0][0] + 2, cy - 5, 10, 10, 2.0F, 1.0F, selected ? ShopTheme.green() : ShopTheme.text3());
             if (selected) {
-                Draw.fill(c, cols[0][0] + 4, cy - 3, 6, 6, 1.0F, OK);
+                Draw.fill(c, cols[0][0] + 4, cy - 3, 6, 6, 1.0F, ShopTheme.green());
             }
-            V2.text(c, item.displayName(), V2.FS_S, selected ? TEXT : TEXT_2, cols[1][0], cy, cols[1][1], Text.Align.LEFT);
-            V2.text(c, item.itemId(), V2.FS_XS, TEXT_3, cols[2][0], cy, cols[2][1], Text.Align.LEFT);
-            V2.text(c, item.category(), V2.FS_XS, TEXT_3, cols[3][0], cy, cols[3][1], Text.Align.LEFT);
-            V2.text(c, tagSummary(item.tags()), V2.FS_XS, TEXT_2, cols[4][0], cy, cols[4][1], Text.Align.LEFT);
-            this.rowRects.add(new float[]{x, ry, tableW, V2.ROW, from + this.rowRects.size()});
-            ry += V2.ROW;
+            float iconSize = ICON;
+            ItemStack iconStack = iconFor(item.itemId());
+            if (this.host != null && !iconStack.isEmpty()) {
+                var overlay = this.host.items();
+                if (overlay != null) {
+                    overlay.add(iconStack, cols[1][0], cy - iconSize / 2, iconSize, false);
+                }
+            }
+            V2.text(c, item.displayName(), V2.FS_S, selected ? ShopTheme.text() : ShopTheme.text2(), cols[1][0] + 18.0F, cy,
+                    Math.max(0.0F, cols[1][1] - 18.0F), Text.Align.LEFT);
+            V2.text(c, item.itemId(), V2.FS_S, ShopTheme.text3(), cols[2][0], cy, cols[2][1], Text.Align.LEFT);
+            V2.text(c, item.category(), V2.FS_S, ShopTheme.text3(), cols[3][0], cy, cols[3][1], Text.Align.LEFT);
+            V2.text(c, tagSummary(item.tags()), V2.FS_S, ShopTheme.text2(), cols[4][0], cy, cols[4][1], Text.Align.LEFT);
+            this.rowRects.add(new float[]{x, ry, tableW, ROW_H, from + this.rowRects.size()});
+            ry += ROW_H;
         }
 
-        // 分页
+        // 底部：当前窗口与上下翻页（滚轮可连续滚动）
         float pageY = listY + listH + 4;
-        String pageText = tr("gui.module_shop_tags.batch.page", this.page + 1, pages, visible.size());
-        V2.text(c, pageText, V2.FS_XS, TEXT_3, x, pageY + 8, tableW, Text.Align.LEFT);
+        int pages = Math.max(1, (visible.size() + rowsFit - 1) / rowsFit);
+        int currentPage = Math.min(pages - 1, this.listScroll / rowsFit);
+        String pageText = tr("gui.module_shop_tags.batch.page", currentPage + 1, pages, visible.size());
+        V2.text(c, pageText, V2.FS_S, ShopTheme.text3(), x, pageY + 8, tableW, Text.Align.LEFT);
         float pw = 26.0F;
         this.btnNext = new float[]{x + tableW - pw, pageY, pw, 16};
         this.btnPrev = new float[]{x + tableW - pw * 2 - 4, pageY, pw, 16};
-        V2.button(c, ">", this.page + 1 < pages ? V2.Btn.NORMAL : V2.Btn.DISABLED,
+        boolean canNext = this.listScroll + rowsFit < visible.size();
+        V2.button(c, ">", canNext ? V2.Btn.NORMAL : V2.Btn.DISABLED,
                 this.btnNext[0], this.btnNext[1], pw, 16, hit(f, this.btnNext) ? 1.0F : 0.0F);
-        V2.button(c, "<", this.page > 0 ? V2.Btn.NORMAL : V2.Btn.DISABLED,
+        V2.button(c, "<", this.listScroll > 0 ? V2.Btn.NORMAL : V2.Btn.DISABLED,
                 this.btnPrev[0], this.btnPrev[1], pw, 16, hit(f, this.btnPrev) ? 1.0F : 0.0F);
 
         drawPanel(c, f);
+    }
+
+    /** 只有「绑定」页签才显示条件/提示输入框；切走后隐藏，避免不可见的原版 EditBox 继续抢焦点。 */
+    private void bindingFieldsVisible(boolean visible) {
+        for (SkiaTextField field : new SkiaTextField[]{this.lockField}) {
+            if (field != null) {
+                field.visible(visible);
+                field.editBox().setVisible(visible);
+            }
+        }
+    }
+
+    /** 页面被切走时由外层调用：隐藏本页所有输入框。 */
+    public void hideInputs() {
+        bindingFieldsVisible(false);
     }
 
     private void drawPanel(Canvas c, AddonFrame f) {
@@ -322,6 +354,7 @@ public final class BatchPage implements AddonPage {
         float y = this.panelY;
         float w = this.panelW;
         float h = this.panelH;
+        bindingFieldsVisible(this.panelTab == 1);
         Draw.fill(c, x, y, w, h, 4.0F, 0x22000000);
         float cy = y + 8;
         String tabBatch = tr("gui.module_shop_tags.batch.tab_batch");
@@ -329,16 +362,14 @@ public final class BatchPage implements AddonPage {
         float halfW = (w - 20) / 2.0F;
         this.panelTabs.add(new float[]{x + 8, cy, halfW, 18});
         this.panelTabs.add(new float[]{x + 12 + halfW, cy, halfW, 18});
-        V2.button(c, tabBatch, this.panelTab == 0 ? V2.Btn.PRIMARY : V2.Btn.GHOST, x + 8, cy, halfW, 18,
-                hit(f, this.panelTabs.get(0)) ? 1.0F : 0.0F);
-        V2.button(c, tabBind, this.panelTab == 1 ? V2.Btn.PRIMARY : V2.Btn.GHOST, x + 12 + halfW, cy, halfW, 18,
-                hit(f, this.panelTabs.get(1)) ? 1.0F : 0.0F);
+        choiceButton(c, f, tabBatch, this.panelTab == 0, x + 8, cy, halfW, 18);
+        choiceButton(c, f, tabBind, this.panelTab == 1, x + 12 + halfW, cy, halfW, 18);
         cy += 26;
         if (this.panelTab == 1) {
             drawBindingPanel(c, f, x, y, w, h, cy);
             return;
         }
-        V2.bold(c, tr("gui.module_shop_tags.batch.operation"), V2.FS_XS, TEXT_2, x + 8, cy + 6, w - 16, Text.Align.LEFT);
+        V2.bold(c, tr("gui.module_shop_tags.batch.operation"), V2.FS_XS, ShopTheme.text2(), x + 8, cy + 6, w - 16, Text.Align.LEFT);
         cy += 18;
 
         float ow = (w - 24) / 3.0F;
@@ -347,17 +378,20 @@ public final class BatchPage implements AddonPage {
             float ox = x + 8 + index * (ow + 4);
             String label = tr(opKey(value));
             this.opBtns.add(new float[]{ox, cy, ow, 18});
-            V2.button(c, label, value == op ? V2.Btn.PRIMARY : V2.Btn.GHOST, ox, cy, ow, 18,
-                    hit(f, ox, cy, ow, 18) ? 1.0F : 0.0F);
+            choiceButton(c, f, label, value == op, ox, cy, ow, 18);
             index++;
         }
         cy += 26;
+        V2.text(c, tr("gui.module_shop_tags.batch.hint." + op.key()), V2.FS_XS, ShopTheme.text3(), x + 8, cy, w - 16, Text.Align.LEFT);
+        cy += 14;
 
-        V2.text(c, tr("gui.module_shop_tags.batch.tags", CHOSEN.size()), V2.FS_XS, TEXT_2, x + 8, cy, w - 16, Text.Align.LEFT);
+        V2.text(c, tr("gui.module_shop_tags.batch.tags", CHOSEN.size()), V2.FS_XS, ShopTheme.text2(), x + 8, cy, w - 16, Text.Align.LEFT);
         cy += 14;
 
         List<ClientTagPanelState.TagRow> tags = ClientTagPanelState.tags();
-        float listH = Math.max(TAG_ROW * 3, h - (cy - y) - 96);
+        // 底部实际只占：应用按钮 [h-46, h-26] + 汇总文案 [h-18, h-4]，共约 50px。
+        // 以前这里写死预留 96px，白扔了约 3 行（TAG_ROW=16）的空间，标签一多就看不全。
+        float listH = Math.max(TAG_ROW * 3, h - (cy - y) - 54);
         int visibleTags = Math.max(1, (int) (listH / TAG_ROW));
         int maxScroll = Math.max(0, tags.size() - visibleTags);
         if (this.tagScroll > maxScroll) {
@@ -372,12 +406,12 @@ public final class BatchPage implements AddonPage {
             if (hovered) {
                 Draw.fill(c, x + 4, ty, w - 8, TAG_ROW, 2.0F, 0x18FFFFFF);
             }
-            Draw.stroke(c, x + 8, ty + 4, 8, 8, 1.0F, 1.0F, chosen ? OK : TEXT_3);
+            Draw.stroke(c, x + 8, ty + 4, 8, 8, 1.0F, 1.0F, chosen ? ShopTheme.green() : ShopTheme.text3());
             if (chosen) {
-                Draw.fill(c, x + 10, ty + 6, 4, 4, 0.5F, OK);
+                Draw.fill(c, x + 10, ty + 6, 4, 4, 0.5F, ShopTheme.green());
             }
             String label = tag.displayName() == null || tag.displayName().isBlank() ? tag.key() : tag.displayName();
-            V2.text(c, label, V2.FS_XS, tag.enabled() ? (chosen ? TEXT : TEXT_2) : TEXT_3,
+            V2.text(c, label, V2.FS_S, tag.enabled() ? (chosen ? ShopTheme.text() : ShopTheme.text2()) : ShopTheme.text3(),
                     x + 22, ty + TAG_ROW / 2, w - 30, Text.Align.LEFT);
             this.tagRects.add(new float[]{x + 4, ty, w - 8, TAG_ROW, this.tagScroll + i});
         }
@@ -404,11 +438,11 @@ public final class BatchPage implements AddonPage {
                 }
             }
         }
-        V2.text(c, tr("gui.module_shop_tags.batch.preview", changed, unchanged), V2.FS_XS, changed > 0 ? WARN : TEXT_3,
+        V2.text(c, tr("gui.module_shop_tags.batch.preview", changed, unchanged), V2.FS_XS, changed > 0 ? ShopTheme.gold() : ShopTheme.text3(),
                 x + 8, cy, w - 16, Text.Align.LEFT);
         cy += 12;
         if (op == BatchOp.OVERWRITE && !cleared.isEmpty()) {
-            V2.text(c, tr("gui.module_shop_tags.batch.clears", cleared.size()), V2.FS_XS, DANGER,
+            V2.text(c, tr("gui.module_shop_tags.batch.clears", cleared.size()), V2.FS_XS, ShopTheme.red(),
                     x + 8, cy, w - 16, Text.Align.LEFT);
             cy += 12;
         }
@@ -425,7 +459,7 @@ public final class BatchPage implements AddonPage {
             String text = result.hasError()
                     ? tr("gui.module_shop_tags.batch.error." + result.error(), result.error())
                     : tr("gui.module_shop_tags.batch.result", result.success(), result.unchanged(), result.failed());
-            V2.text(c, text, V2.FS_XS, result.hasError() ? DANGER : (result.failed() > 0 ? WARN : OK),
+            V2.text(c, text, V2.FS_XS, result.hasError() ? ShopTheme.red() : (result.failed() > 0 ? ShopTheme.gold() : ShopTheme.green()),
                     x + 8, y + h - 18, w - 16, Text.Align.LEFT);
         }
     }
@@ -433,7 +467,7 @@ public final class BatchPage implements AddonPage {
     private void drawBindingPanel(Canvas c, AddonFrame f, float x, float y, float w, float h, float cy) {
         SelectionModel model = selection();
         int count = model.size();
-        V2.text(c, tr("gui.module_shop_tags.binding.targets", count), V2.FS_XS, count > 0 ? TEXT_2 : TEXT_3,
+        V2.text(c, tr("gui.module_shop_tags.binding.targets", count), V2.FS_XS, count > 0 ? ShopTheme.text2() : ShopTheme.text3(),
                 x + 8, cy, w - 16, Text.Align.LEFT);
         cy += 14;
         float ow = (w - 24) / 3.0F;
@@ -442,46 +476,82 @@ public final class BatchPage implements AddonPage {
             float ox = x + 8 + index * (ow + 4);
             String label = tr("gui.module_shop_tags.binding.strategy." + value.key());
             this.strategyBtns.add(new float[]{ox, cy, ow, 18});
-            V2.button(c, label, value == this.bindStrategy ? V2.Btn.PRIMARY : V2.Btn.GHOST, ox, cy, ow, 18,
-                    hit(f, ox, cy, ow, 18) ? 1.0F : 0.0F);
+            choiceButton(c, f, label, value == this.bindStrategy, ox, cy, ow, 18);
             index++;
         }
         cy += 26;
-        V2.text(c, tr("gui.module_shop_tags.binding.condition"), V2.FS_XS, TEXT_2, x + 8, cy, w - 16, Text.Align.LEFT);
-        cy += 14;
-        if (this.condField != null) {
-            this.condField.render(c, x + 8, cy, w - 16);
+        V2.text(c, tr("gui.module_shop_tags.binding.condition"), V2.FS_XS, ShopTheme.text2(), x + 8, cy, w - 16, Text.Align.LEFT);
+        cy += 12;
+        V2.text(c, tr("gui.module_shop_tags.binding.tags_hint"), V2.FS_XS, ShopTheme.text3(), x + 8, cy, w - 16, Text.Align.LEFT);
+        cy += 12;
+        this.bindTagRects.clear();
+        float applyTop = y + h - 46;
+        this.bindListX = x + 8;
+        this.bindListY = cy;
+        this.bindListW = w - 16;
+        this.bindListH = Math.max(TAG_ROW, applyTop - cy - 80.0F);
+        Draw.fill(c, this.bindListX, this.bindListY, this.bindListW, this.bindListH, 3.0F, ShopTheme.content());
+        Draw.stroke(c, this.bindListX, this.bindListY, this.bindListW, this.bindListH, 3.0F, 1.0F, ShopTheme.borderDim());
+        List<ClientTagPanelState.TagRow> bindable = ClientTagPanelState.tags();
+        int visibleBind = Math.max(1, (int) (this.bindListH / TAG_ROW));
+        int maxBind = Math.max(0, bindable.size() - visibleBind);
+        if (this.bindTagScroll > maxBind) {
+            this.bindTagScroll = maxBind;
         }
-        cy += 20;
-        String condition = this.condField == null ? "" : this.condField.value();
-        String stat;
-        int color = TEXT_3;
-        if (condition == null || condition.isBlank()) {
-            stat = tr("gui.module_shop_tags.binding.no_condition");
+        if (bindable.isEmpty()) {
+            V2.text(c, tr("gui.module_shop_tags.binding.empty_tags"), V2.FS_XS, ShopTheme.text3(),
+                    this.bindListX + 6, this.bindListY + this.bindListH / 2, this.bindListW - 12, Text.Align.LEFT);
         } else {
-            ConditionNode node = ConditionCodec.parse(condition);
-            ConditionValidator.Result check = ConditionValidator.validate(node);
-            if (!check.valid()) {
-                stat = tr("gui.module_shop_tags.binding.invalid." + check.code());
-                color = DANGER;
-            } else {
-                stat = tr("gui.module_shop_tags.binding.stats", ConditionLimits.nodes(node),
-                        ConditionLimits.depth(node), ConditionLimits.MAX_NODES, ConditionLimits.MAX_DEPTH);
+            for (int i = 0; i < visibleBind && this.bindTagScroll + i < bindable.size(); i++) {
+                ClientTagPanelState.TagRow tag = bindable.get(this.bindTagScroll + i);
+                float ty = this.bindListY + i * TAG_ROW;
+                TagKey key = TagKey.parse(tag.key());
+                boolean chosen = key != null && this.bindTags.contains(key);
+                boolean hovered = f.mouseX() >= this.bindListX + 2 && f.mouseX() < this.bindListX + this.bindListW - 2
+                        && f.mouseY() >= ty && f.mouseY() < ty + TAG_ROW;
+                if (hovered) {
+                    Draw.fill(c, this.bindListX + 2, ty, this.bindListW - 4, TAG_ROW, 2.0F, ShopTheme.rowHover());
+                }
+                Draw.stroke(c, this.bindListX + 6, ty + 4, 8, 8, 1.0F, 1.0F,
+                        chosen ? ShopTheme.green() : ShopTheme.text3());
+                if (chosen) {
+                    Draw.fill(c, this.bindListX + 8, ty + 6, 4, 4, 0.5F, ShopTheme.green());
+                }
+                String label = tag.displayName() == null || tag.displayName().isBlank() ? tag.key() : tag.displayName();
+                V2.text(c, label, V2.FS_S,
+                        tag.enabled() ? (chosen ? ShopTheme.text() : ShopTheme.text2()) : ShopTheme.text3(),
+                        this.bindListX + 20, ty + TAG_ROW / 2, this.bindListW - 28, Text.Align.LEFT);
+                this.bindTagRects.add(new float[]{this.bindListX + 4, ty, this.bindListW - 8, TAG_ROW, this.bindTagScroll + i});
             }
         }
+        cy = this.bindListY + this.bindListH + 6;
+        String stat;
+        int color = ShopTheme.text3();
+        if (this.bindAdvanced) {
+            stat = tr("gui.module_shop_tags.binding.advanced");
+            color = ShopTheme.gold();
+        } else if (this.bindTags.isEmpty()) {
+            stat = tr("gui.module_shop_tags.binding.no_condition");
+        } else {
+            stat = tr("gui.module_shop_tags.binding.selected", this.bindTags.size());
+            color = ShopTheme.green();
+        }
         V2.text(c, stat, V2.FS_XS, color, x + 8, cy, w - 16, Text.Align.LEFT);
-        cy += 12;
-        V2.text(c, tr("gui.module_shop_tags.binding.reason"), V2.FS_XS, TEXT_2, x + 8, cy, w - 16, Text.Align.LEFT);
+        cy += 14;
+        V2.text(c, tr("gui.module_shop_tags.binding.reason"), V2.FS_XS, ShopTheme.text2(), x + 8, cy, w - 16, Text.Align.LEFT);
         cy += 14;
         if (this.lockField != null) {
-            this.lockField.render(c, x + 8, cy, w - 16);
+            this.lockField.bounds(x + 8, cy, w - 16, V2.CTRL).render(c, f.mouseX(), f.mouseY(), f.dtMs());
         }
         cy += 24;
         String load = tr("gui.module_shop_tags.binding.load");
         float lw = Math.max(64.0F, V2.buttonWidth(load) + 14.0F);
         this.btnLoad = new float[]{x + 8, cy, lw, 18};
-        V2.button(c, load, count == 1 ? V2.Btn.GHOST : V2.Btn.DISABLED, this.btnLoad[0], this.btnLoad[1],
-                lw, 18, hit(f, this.btnLoad) ? 1.0F : 0.0F);
+        if (count == 1) {
+            ghostButton(c, f, load, this.btnLoad[0], this.btnLoad[1], lw, 18);
+        } else {
+            V2.button(c, load, V2.Btn.DISABLED, this.btnLoad[0], this.btnLoad[1], lw, 18, 0.0F);
+        }
 
         String applyLabel = tr("gui.module_shop_tags.binding.apply", count);
         this.btnBind = new float[]{x + 8, y + h - 46, w - 16, 20};
@@ -489,13 +559,13 @@ public final class BatchPage implements AddonPage {
                 this.btnBind[2], this.btnBind[3], hit(f, this.btnBind) ? 1.0F : 0.0F);
         String error = ClientBindingState.error();
         String text = "";
-        int rc = TEXT_3;
+        int rc = ShopTheme.text3();
         if (error != null && !error.isEmpty()) {
             text = tr("gui.module_shop_tags.binding.error." + error, error);
-            rc = DANGER;
+            rc = ShopTheme.red();
         } else if (ClientBindingState.updated() > 0 || ClientBindingState.failed() > 0) {
             text = tr("gui.module_shop_tags.binding.result", ClientBindingState.updated(), ClientBindingState.failed());
-            rc = ClientBindingState.failed() > 0 ? WARN : OK;
+            rc = ClientBindingState.failed() > 0 ? ShopTheme.gold() : ShopTheme.green();
             if (!ClientBindingState.failures().isEmpty()) {
                 text = text + " " + ClientBindingState.failures().get(0);
             }
@@ -507,21 +577,73 @@ public final class BatchPage implements AddonPage {
     }
 
     private void syncBindingDraft(SelectionModel model) {
-        if (this.condField == null || this.lockField == null) {
+        if (this.lockField == null) {
             return;
         }
         long revision = ClientBindingState.revision();
-        if (revision == this.syncedBindingRevision) {
+        List<String> selected = model.selectedList();
+        String entry = selected.size() == 1 ? selected.get(0) : null;
+        boolean sameEntry = entry == null ? this.syncedBindingEntry == null : entry.equals(this.syncedBindingEntry);
+        if (revision == this.syncedBindingRevision && sameEntry) {
             return;
         }
         this.syncedBindingRevision = revision;
-        List<String> selected = model.selectedList();
-        if (selected.size() != 1 || !selected.get(0).equals(ClientBindingState.entryId())) {
+        this.syncedBindingEntry = entry;
+        if (entry == null || !entry.equals(ClientBindingState.entryId())) {
             return;
         }
-        this.condField.setValue(ClientBindingState.condition());
+        ConditionNode node = ConditionCodec.parse(ClientBindingState.condition());
+        Set<TagKey> simple = simpleTags(node);
+        this.bindTags.clear();
+        if (node == null) {
+            this.bindAdvanced = false;
+        } else if (simple != null) {
+            this.bindTags.addAll(simple);
+            this.bindAdvanced = false;
+        } else {
+            this.bindAdvanced = true;
+        }
+        this.bindTagScroll = 0;
         this.lockField.setValue(ClientBindingState.lockReason());
         this.bindStrategy = DisplayStrategy.byKeyOr(ClientBindingState.strategy(), DisplayStrategy.DEFAULT);
+    }
+
+    /** 勾选的标签 → 条件树 JSON；全部勾选表示 AND，空集合表示无绑定。 */
+    private String bindCondition() {
+        if (this.bindTags.isEmpty()) {
+            return "";
+        }
+        List<ConditionNode> children = new ArrayList<>();
+        for (TagKey key : this.bindTags) {
+            children.add(new TagNode(key));
+        }
+        ConditionNode node = children.size() == 1 ? children.get(0) : new AndNode(children);
+        return ConditionCodec.write(node);
+    }
+
+    /** 仅当条件是「单个标签」或「AND 标签」时返回勾选集合；含 OR/NOT 返回 null（高级条件）。 */
+    private static Set<TagKey> simpleTags(ConditionNode node) {
+        LinkedHashSet<TagKey> out = new LinkedHashSet<>();
+        return collectSimple(node, out) ? out : null;
+    }
+
+    private static boolean collectSimple(ConditionNode node, Set<TagKey> out) {
+        if (node instanceof TagNode tag) {
+            out.add(tag.key());
+            return true;
+        }
+        if (node instanceof AndNode and) {
+            if (and.children().isEmpty()) {
+                return false;
+            }
+            for (ConditionNode child : and.children()) {
+                if (!collectSimple(child, out)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     private boolean bindClick(AddonFrame f) {
@@ -531,8 +653,22 @@ public final class BatchPage implements AddonPage {
                 return true;
             }
         }
-        if (this.condField != null && this.condField.mouseClicked(f.mouseX(), f.mouseY(), 0)) {
-            return true;
+        for (float[] rect : this.bindTagRects) {
+            if (hit(f, rect)) {
+                int index = (int) rect[4];
+                List<ClientTagPanelState.TagRow> tags = ClientTagPanelState.tags();
+                if (index >= 0 && index < tags.size()) {
+                    ClientTagPanelState.TagRow tag = tags.get(index);
+                    TagKey key = TagKey.parse(tag.key());
+                    if (key != null && tag.enabled()) {
+                        if (!this.bindTags.remove(key)) {
+                            this.bindTags.add(key);
+                        }
+                        this.bindAdvanced = false;
+                    }
+                }
+                return true;
+            }
         }
         if (this.lockField != null && this.lockField.mouseClicked(f.mouseX(), f.mouseY(), 0)) {
             return true;
@@ -548,13 +684,13 @@ public final class BatchPage implements AddonPage {
             List<String> selected = selection().selectedList();
             if (!selected.isEmpty()) {
                 BindingClient.set(scope, selected,
-                        this.condField == null ? "" : this.condField.value(),
+                        bindCondition(),
                         this.bindStrategy.key(),
                         this.lockField == null ? "" : this.lockField.value());
             }
             return true;
         }
-        return true;
+        return false;
     }
 
     private BatchItemView find(String entryId) {
@@ -594,12 +730,45 @@ public final class BatchPage implements AddonPage {
         return "gui.module_shop_tags.batch.op." + value.key();
     }
 
+    /** 商品 ID → 图标；解析失败返回空栈，只显示文字。 */
+    private ItemStack iconFor(String itemId) {
+        if (itemId == null || itemId.isBlank()) {
+            return ItemStack.EMPTY;
+        }
+        return this.iconCache.computeIfAbsent(itemId, id -> {
+            ResourceLocation location = ResourceLocation.tryParse(id);
+            if (location == null) {
+                return ItemStack.EMPTY;
+            }
+            var item = BuiltInRegistries.ITEM.get(location);
+            return item == Items.AIR ? ItemStack.EMPTY : new ItemStack(item);
+        });
+    }
+
     private static boolean hit(AddonFrame f, float[] rect) {
         return hit(f, rect[0], rect[1], rect[2], rect[3]);
     }
 
     private static boolean hit(AddonFrame f, float x, float y, float w, float h) {
         return f.mouseX() >= x && f.mouseX() < x + w && f.mouseY() >= y && f.mouseY() < y + h;
+    }
+
+    /** 顶部分段/操作按钮：选中用主色，未选中用带描边的幽灵样式，避免浅色皮肤上“看不见按钮”。 */
+    private static void choiceButton(Canvas c, AddonFrame f, String label, boolean selected,
+                                     float x, float y, float w, float h) {
+        if (selected) {
+            V2.button(c, label, V2.Btn.PRIMARY, x, y, w, h, hit(f, x, y, w, h) ? 1.0F : 0.0F);
+            Draw.stroke(c, x, y, w, h, V2.R, 1.0F, ShopTheme.borderDim());
+        } else {
+            ghostButton(c, f, label, x, y, w, h);
+        }
+    }
+
+    private static void ghostButton(Canvas c, AddonFrame f, String label,
+                                    float x, float y, float w, float h) {
+        boolean hover = hit(f, x, y, w, h);
+        V2.button(c, label, V2.Btn.GHOST, x, y, w, h, hover ? 1.0F : 0.0F);
+        Draw.stroke(c, x, y, w, h, V2.R, 1.0F, hover ? ShopTheme.accent() : ShopTheme.border());
     }
 
     @Override
@@ -612,7 +781,7 @@ public final class BatchPage implements AddonPage {
                 ShopScopeRef next = ShopScopeRef.values()[i];
                 if (next != scope) {
                     scope = next;
-                    this.page = 0;
+                    this.listScroll = 0;
                     this.armed = false;
                     BatchClient.requestList(scope);
                 }
@@ -641,15 +810,16 @@ public final class BatchPage implements AddonPage {
         }
         if (hit(f, this.btnOnlySelected)) {
             onlySelected = !onlySelected;
-            this.page = 0;
+            this.listScroll = 0;
             return true;
         }
         if (hit(f, this.btnPrev)) {
-            this.page = Math.max(0, this.page - 1);
+            this.listScroll = Math.max(0, this.listScroll - this.listRows);
             return true;
         }
         if (hit(f, this.btnNext)) {
-            this.page++;
+            int max = Math.max(0, visibleRows().size() - this.listRows);
+            this.listScroll = Math.min(max, this.listScroll + this.listRows);
             return true;
         }
         for (int i = 0; i < this.panelTabs.size(); i++) {
@@ -661,8 +831,8 @@ public final class BatchPage implements AddonPage {
                 return true;
             }
         }
-        if (this.panelTab == 1) {
-            return bindClick(f);
+        if (this.panelTab == 1 && bindClick(f)) {
+            return true;
         }
         for (int i = 0; i < this.opBtns.size(); i++) {
             if (hit(f, this.opBtns.get(i))) {
@@ -715,6 +885,21 @@ public final class BatchPage implements AddonPage {
     public boolean mouseScrolled(AddonFrame f, double mouseX, double mouseY, double scrollY) {
         if (scrollY == 0) {
             return false;
+        }
+        if (mouseX >= this.listX && mouseX < this.listX + this.listW
+                && mouseY >= this.listY && mouseY < this.listY + this.listH) {
+            int max = Math.max(0, visibleRows().size() - this.listRows);
+            this.listScroll = Math.max(0, Math.min(max,
+                    this.listScroll - (int) Math.signum(scrollY) * SCROLL_ROWS));
+            return true;
+        }
+        if (this.panelTab == 1 && mouseX >= this.bindListX && mouseX < this.bindListX + this.bindListW
+                && mouseY >= this.bindListY && mouseY < this.bindListY + this.bindListH) {
+            int visibleBind = Math.max(1, (int) (this.bindListH / TAG_ROW));
+            int maxBind = Math.max(0, ClientTagPanelState.tags().size() - visibleBind);
+            this.bindTagScroll = Math.max(0, Math.min(maxBind,
+                    this.bindTagScroll - (int) Math.signum(scrollY) * 2));
+            return true;
         }
         if (mouseX >= this.panelX && mouseX < this.panelX + this.panelW) {
             this.tagScroll = Math.max(0, this.tagScroll - (int) Math.signum(scrollY) * 2);

@@ -32,13 +32,14 @@ public final class ClientTagPanelReceiver {
                 }
             }
             byte[] raw = ChunkCodec.decompress(compressed, ChunkCodec.SERVERBOUND_MAX_BYTES);
-            CompoundTag snapshot = NbtIo.readCompressed(new ByteArrayInputStream(raw), NbtAccounter.unlimitedHeap());
+            CompoundTag snapshot = NbtIo.readCompressed(new ByteArrayInputStream(raw));
             switch (snapshot.getString("kind")) {
                 case "tag_usage" -> ClientTagPanelState.applyUsage(snapshot);
                 case "batch_list" -> ClientBatchState.applyList(snapshot);
                 case "batch_result" -> ClientBatchState.applyResult(snapshot);
                 case "dimension_config", "dimension_result", "player_tags", "access_test" -> ClientDimensionState.apply(snapshot);
                 case "binding", "binding_result" -> ClientBindingState.apply(snapshot);
+                case "tag_result" -> ClientTagResultState.apply(snapshot);
                 default -> ClientTagPanelState.apply(snapshot);
             }
         } catch (Exception exception) {

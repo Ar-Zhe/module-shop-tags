@@ -62,6 +62,25 @@ class TagCacheCoreTest {
     }
 
     @Test
+    void statsCountHitsMissesForcedAndInvalidations() {
+        cache.get(player, 1L, false, this::load);
+        cache.get(player, 1L, false, this::load);
+        cache.get(player, 1L, true, this::load);
+        cache.invalidate(player);
+        cache.invalidateAll();
+        TagCacheCore.Stats stats = cache.stats();
+        assertEquals(1L, stats.hits());
+        assertEquals(1L, stats.misses());
+        assertEquals(1L, stats.forced());
+        assertEquals(2L, stats.computes());
+        assertEquals(1L, stats.invalidations());
+        assertEquals(1L, stats.invalidateAlls());
+        cache.resetStats();
+        assertEquals(0L, cache.stats().hits());
+        assertEquals(0L, cache.stats().forced());
+    }
+
+    @Test
     void loaderFailureFallsBackToEmpty() {
         EffectiveTagSet tags = cache.get(player, 1L, true, () -> {
             throw new IllegalStateException("boom");

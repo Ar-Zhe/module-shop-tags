@@ -5,6 +5,7 @@ import cn.autoforged.module_shop_tags.core.cache.TagCacheCore;
 import cn.autoforged.module_shop_tags.core.facts.EffectiveTagCalculator;
 import cn.autoforged.module_shop_tags.core.facts.PlayerFacts;
 import cn.autoforged.module_shop_tags.core.facts.ProfessionResolver;
+import cn.autoforged.module_shop_tags.core.facts.ProfessionRuleMatcher;
 import cn.autoforged.module_shop_tags.core.facts.StageResolver;
 import cn.autoforged.module_shop_tags.core.inheritance.DimensionResolver;
 import cn.autoforged.module_shop_tags.core.model.EffectiveTagSet;
@@ -52,10 +53,20 @@ public final class PlayerTagCache {
         return CORE.size();
     }
 
+    public static TagCacheCore.Stats stats() {
+        return CORE.stats();
+    }
+
+    public static void resetStats() {
+        CORE.resetStats();
+    }
+
     /** 数据版本：配置变化 + 玩家自身实体标签变化。 */
     private static long versionOf(ServerPlayer player) {
         long hash = TagStorage.stageOrder().version();
         hash = hash * 31L + TagStorage.professions().version();
+        // 自定义标签定义是实体标签别名的开关，增删/启停必须让缓存立即失效。
+        hash = hash * 31L + TagStorage.repository().revision();
         hash = hash * 31L + player.getTags().hashCode();
         return hash;
     }
@@ -66,7 +77,10 @@ public final class PlayerTagCache {
             raw.computeIfAbsent(key.source(), ignored -> new LinkedHashSet<>()).add(key.rawId());
         }
         Map<String, String> scalar = new LinkedHashMap<>();
-        TagStorage.professions().profession(player.getUUID())
+        // 管理员显式指派优先；否则按通用规则从实体 tag / NBT 路径 / 权限节点推导（设计 D6）。
+        // 同优先级命中多个职业时规则层返回空，本维度按"没有当前职业"处理，不合并。
+        ProfessionRuleMatcher.resolve(TagStorage.professions().profession(player.getUUID()),
+                TagStorage.professions().rules(), raw)
                 .ifPresent(value -> scalar.put(ProfessionResolver.DIMENSION, value));
         PlayerFacts facts = PlayerFacts.of(raw, scalar);
 
@@ -86,6 +100,11 @@ public final class PlayerTagCache {
             }
             return out;
         });
-        return EffectiveTagCalculator.compute(resolvers, facts);
+        EffectiveTagSet computed = EffectiveTagCalculator.compute(resolvers, facts);
+        long now = System.currentTimeMillis();
+        Set<TagKey> filtered = new LinkedHashSet<>(computed.all());
+        filtered.removeIf(key -> TagStorage.repository().tag(key)
+                .map(definition -> definition.expired(now)).orElse(false));
+        return filtered.size() == computed.size() ? computed : EffectiveTagSet.of(filtered);
     }
 }

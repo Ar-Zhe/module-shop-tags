@@ -43,6 +43,8 @@ public final class TagRepository {
     private final Map<TagKey, TagDefinition> tags = new LinkedHashMap<>();
     private final Set<NbtMapping> nbtMappings = new LinkedHashSet<>();
     private volatile boolean dirty;
+    /** 定义/分组变更版本，供玩家标签缓存判断是否需要重算自定义别名。 */
+    private long revision;
 
     public TagRepository(StorageIO io) {
         this.io = io;
@@ -101,6 +103,7 @@ public final class TagRepository {
             }
         }
         this.dirty = false;
+        this.revision++;
     }
 
     private TagDefinition readDefinition(JsonObject object) {
@@ -120,11 +123,26 @@ public final class TagRepository {
             definition.setGroupId(groupId);
         }
         definition.setEnabled(optBool(object, "enabled", true));
+        int validityDays = Math.max(0, optInt(object, "validityDays", 0));
+        long expiresAt = Math.max(0L, optLong(object, "expiresAt", 0L));
+        definition.setValidity(validityDays, expiresAt);
         return definition;
     }
 
-    /** 写盘；没有改动时直接返回。 */
+    /** 写盘；没有改动时直接返回；失败只记日志（供内部/命令使用）。 */
     public synchronized void save() {
+        try {
+            this.saveChecked();
+        } catch (IOException exception) {
+            LOGGER.error("写入 tags.json 失败", exception);
+        }
+    }
+
+    /** 写盘并把失败抛给调用方，供管理端 CRUD 判定结果。 */
+    public synchronized void saveChecked() throws IOException {
+        if (!this.dirty) {
+            return;
+        }
         if (!this.dirty) {
             return;
         }
@@ -148,6 +166,10 @@ public final class TagRepository {
             object.addProperty("groupId", definition.groupId());
             object.addProperty("sortOrder", definition.sortOrder());
             object.addProperty("enabled", definition.enabled());
+            if (definition.validityDays() > 0) {
+                object.addProperty("validityDays", definition.validityDays());
+                object.addProperty("expiresAt", definition.expiresAt());
+            }
             tagArray.add(object);
         }
         root.add("tags", tagArray);
@@ -158,12 +180,8 @@ public final class TagRepository {
             }
             root.add("nbtMappings", mappingArray);
         }
-        try {
-            this.io.writeText(this.file, GSON.toJson(root));
-            this.dirty = false;
-        } catch (IOException exception) {
-            LOGGER.error("写入 tags.json 失败", exception);
-        }
+        this.io.writeText(this.file, GSON.toJson(root));
+        this.dirty = false;
     }
 
     public synchronized List<TagGroup> groups() {
@@ -191,15 +209,47 @@ public final class TagRepository {
         return list;
     }
 
+    /** 新增或替换分组（id 由调用方校验）。 */
+    public synchronized void putGroup(TagGroup group) {
+        this.groups.put(group.id(), group);
+        this.dirty = true;
+        this.revision++;
+    }
+
+    /** 删除分组；内置分组或仍挂着标签的分组不允许删除。 */
+    public synchronized boolean removeGroup(String groupId) {
+        if (groupId == null || groupId.isBlank() || isBuiltinGroup(groupId) || !this.tagsInGroup(groupId).isEmpty()) {
+            return false;
+        }
+        if (this.groups.remove(groupId) == null) {
+            return false;
+        }
+        this.dirty = true;
+        this.revision++;
+        return true;
+    }
+
+    /** 是否为内置默认分组（不允许删除/改 id）。 */
+    public static boolean isBuiltinGroup(String groupId) {
+        for (TagGroup group : TagGroups.defaults()) {
+            if (group.id().equals(groupId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 新增或替换标签定义。 */
     public synchronized void put(TagDefinition definition) {
         this.tags.put(definition.key(), definition);
         this.dirty = true;
+        this.revision++;
     }
 
     public synchronized boolean remove(TagKey key) {
         if (this.tags.remove(key) != null) {
             this.dirty = true;
+            this.revision++;
             return true;
         }
         return false;
@@ -221,6 +271,12 @@ public final class TagRepository {
             }
         }
         this.dirty = true;
+        this.revision++;
+    }
+
+    /** 定义/分组变更版本；只用于缓存失效，不持久化。 */
+    public synchronized long revision() {
+        return this.revision;
     }
 
     public synchronized boolean isDirty() {
@@ -241,6 +297,14 @@ public final class TagRepository {
             return fallback;
         }
         return element.getAsInt();
+    }
+
+    static long optLong(JsonObject object, String name, long fallback) {
+        JsonElement element = object.get(name);
+        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
+            return fallback;
+        }
+        return element.getAsLong();
     }
 
     static boolean optBool(JsonObject object, String name, boolean fallback) {

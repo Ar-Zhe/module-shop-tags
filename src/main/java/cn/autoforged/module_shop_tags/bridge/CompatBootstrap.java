@@ -8,9 +8,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
 
 /**
  * 运行期兼容引导：模组构造时执行一次版本检查，据此决定后续所有注册是否生效。
@@ -18,7 +18,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
  * <p>不兼容时附属不注册任何 SPI、管理入口或网络处理，主模组行为完全不变；
  * 同时记一条兼容日志，并在 OP 登录时提示一次。</p>
  */
-@EventBusSubscriber(modid = ModuleShopTags.MODID)
+@Mod.EventBusSubscriber(modid = ModuleShopTags.MODID)
 public final class CompatBootstrap {
 
     /** 引导完成前一律视为禁用，避免任何注册抢跑。 */
@@ -31,7 +31,7 @@ public final class CompatBootstrap {
 
     /** 模组构造时调用一次。 */
     public static void bootstrap() {
-        CompatGate.Result result = CompatGate.check(() -> ApiVersion.atLeast(1, 6));
+        CompatGate.Result result = CompatGate.check(() -> ApiVersion.atLeast(1, 7));
         state = result.state();
         detail = result.detail();
         if (result.enabled()) {

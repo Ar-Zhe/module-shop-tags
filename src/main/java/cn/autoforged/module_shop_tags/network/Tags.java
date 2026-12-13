@@ -10,7 +10,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.network.PacketDistributor;
+import net.minecraftforge.network.PacketDistributor;
 
 /**
  * 下发辅助：把 NBT 快照 gzip 后分片发给玩家。
@@ -36,7 +36,8 @@ public final class Tags {
         }
         List<byte[]> chunks = ChunkCodec.split(raw);
         for (int i = 0; i < chunks.size(); i++) {
-            PacketDistributor.sendToPlayer(player, new ClientboundTagPanelPayload(sessionId, i, chunks.size(), chunks.get(i)));
+            TagsNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                    new ClientboundTagPanelPayload(sessionId, i, chunks.size(), chunks.get(i)));
         }
     }
 }

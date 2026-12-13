@@ -1,34 +1,27 @@
 package cn.autoforged.module_shop_tags.client;
 
 import cn.autoforged.module_shop_tags.ModuleShopTags;
-import cn.autoforged.module_shop_tags.client.batch.BatchFallbackScreen;
-import cn.autoforged.module_shop_tags.client.batch.BatchPage;
-import cn.autoforged.module_shop_tags.client.panel.DimensionPage;
-import cn.autoforged.module_shop_tags.client.panel.TagPanelPage;
-import cn.autoforged.module_shop_tags.client.panel.TagPanelScreen;
-import cn.autoforged.module_shop_tags.core.batch.ShopScopeRef;
+import cn.autoforged.module_shop_tags.bridge.CompatBootstrap;
+import cn.autoforged.module_shop_tags.client.panel.TagAdminPage;
 import cn.autoforged.module_shop.api.client.AdminExtensions;
-import cn.autoforged.module_shop.api.client.ShopModules;
-import java.util.EnumSet;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 
 /**
- * 客户端入口注册：管理页「标签管理」「批量打标签」按钮 + 模块页兜底 Screen。
+ * 客户端入口注册：把标签功能收进商店管理页的「选择模块」下拉，作为「标签」模块内嵌显示。
  *
- * <p>只在客户端 setup 阶段注册，服务端不会碰到任何客户端类。管理按钮打开的是简易界面
- * （管理上下文里没有 {@code AddonPageHost}），模块商店内的同名模块页才是 UI v2 版本。</p>
+ * <p>不再注册左侧「扩展」条目，也不注册管理页按钮；标签管理、批量打标签、维度与阶段
+ * 三块由 {@link TagAdminPage} 在同一页内用顶部标签切换。只有 UI v2（AtomLib）可用时
+ * 商店才会进入这个模块，旧版绘制在 ShopScreen.init 里回退到每日商店。</p>
  */
-@EventBusSubscriber(modid = ModuleShopTags.MODID, value = Dist.CLIENT)
+@Mod.EventBusSubscriber(modid = ModuleShopTags.MODID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class ClientEntrypoints {
 
-    public static final String ENTRY_ID = "tag_manager";
-    public static final String BATCH_ENTRY_ID = "batch_tagging";
-    public static final String DIMENSION_ENTRY_ID = "dimension_config";
+    /** 管理页「选择模块」下拉里的模块 id。 */
+    public static final String ADMIN_PAGE_ID = "tags";
 
     private ClientEntrypoints() {
     }
@@ -39,51 +32,16 @@ public final class ClientEntrypoints {
     }
 
     private static void register() {
-        AdminExtensions.registerAdminAction(
-                ENTRY_ID,
-                () -> Component.translatable("gui.module_shop_tags.tag_manager"),
-                EnumSet.of(AdminExtensions.AdminMode.SHOP, AdminExtensions.AdminMode.BUYBACK, AdminExtensions.AdminMode.MALL),
-                context -> Minecraft.getInstance().setScreen(new TagPanelScreen(context.parentScreen())));
-        ShopModules.registerPage(
-                "module_shop_tags_panel",
-                () -> Component.translatable("gui.module_shop_tags.tag_manager"),
-                TagPanelPage::new,
-                () -> new TagPanelScreen(null));
-        AdminExtensions.registerAdminAction(
-                BATCH_ENTRY_ID,
-                () -> Component.translatable("gui.module_shop_tags.batch.open"),
-                EnumSet.of(AdminExtensions.AdminMode.SHOP, AdminExtensions.AdminMode.BUYBACK, AdminExtensions.AdminMode.MALL),
-                context -> {
-                    BatchPage.preferredScope(scopeOf(context.currentMode()));
-                    Minecraft.getInstance().setScreen(new BatchFallbackScreen(context.parentScreen()));
-                });
-        ShopModules.registerPage(
-                "module_shop_tags_batch",
-                () -> Component.translatable("gui.module_shop_tags.batch.open"),
-                BatchPage::new,
-                () -> new BatchFallbackScreen(null));
-        AdminExtensions.registerAdminAction(
-                DIMENSION_ENTRY_ID,
-                () -> Component.translatable("gui.module_shop_tags.dimension.title"),
-                EnumSet.of(AdminExtensions.AdminMode.SHOP, AdminExtensions.AdminMode.BUYBACK, AdminExtensions.AdminMode.MALL),
-                context -> Minecraft.getInstance().setScreen(new TagPanelScreen(context.parentScreen())));
-        ShopModules.registerPage(
-                "module_shop_tags_dimension",
-                () -> Component.translatable("gui.module_shop_tags.dimension.title"),
-                DimensionPage::new,
-                () -> new TagPanelScreen(null));
-        ModuleShopTags.LOGGER.info("标签管理与批量打标签客户端入口已注册");
-    }
-
-    /** 管理页当前标签页 → 批次作用域（管理页没有作用域概念，按模式近似映射）。 */
-    private static ShopScopeRef scopeOf(AdminExtensions.AdminMode mode) {
-        if (mode == null) {
-            return ShopScopeRef.DAILY_SHOP;
+        // 主模组 API 低于 1.7.0 时没有 registerAdminPage：在这里直接跳过，
+        // 避免 NoSuchMethodError 把客户端 deferred 队列整个打挂（旧核心仍可正常用商店）。
+        if (!CompatBootstrap.enabled()) {
+            ModuleShopTags.COMPAT_LOG.warn("主模组 API 不满足 1.7.0，标签管理模块不注册；请更新 Module-Shop 主模组");
+            return;
         }
-        return switch (mode) {
-            case MALL -> ShopScopeRef.MALL;
-            case BUYBACK -> ShopScopeRef.DAILY_BUYBACK;
-            case SHOP -> ShopScopeRef.DAILY_SHOP;
-        };
+        AdminExtensions.registerAdminPage(
+                ADMIN_PAGE_ID,
+                () -> Component.translatable("gui.module_shop_tags.admin.module"),
+                TagAdminPage::new);
+        ModuleShopTags.LOGGER.info("标签管理内嵌页已注册为商店管理模块「标签」");
     }
 }

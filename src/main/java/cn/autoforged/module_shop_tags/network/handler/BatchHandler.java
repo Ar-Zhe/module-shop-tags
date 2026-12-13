@@ -112,7 +112,9 @@ public final class BatchHandler {
             entryIds.add(idList.getString(i));
         }
         Predicate<TagKey> usable = key -> {
-            return TagStorage.repository().tag(key).map(TagDefinition::enabled).orElse(false);
+            long now = System.currentTimeMillis();
+            return TagStorage.repository().tag(key)
+                    .map(definition -> definition.usable(now)).orElse(false);
         };
         if (op != BatchOp.REMOVE && !tags.isEmpty() && tags.stream().noneMatch(usable)) {
             sendError(player, "batch_apply", ItemFailure.TAG_UNAVAILABLE);
@@ -127,6 +129,14 @@ public final class BatchHandler {
                 ModuleShopApi.catalog().invalidateAllViews();
             }
             sendResult(player, scope, "apply", result, null);
+            if (result.success() > 0) {
+                // 批改后必须回推新列表；否则界面仍显示旧标签，再点一次就会得到“未变化”。
+                sendList(player, scope);
+            }
+        } catch (BatchService.BatchConflictException conflict) {
+            // 同一个 requestId 被复用于不同内容：明确报冲突，不执行、不改动数据。
+            ModuleShopTags.LOGGER.warn("批改请求冲突：player={} requestId={}", player.getGameProfile().getName(), requestId);
+            sendError(player, "batch_apply", "request_conflict");
         } catch (RuntimeException error) {
             ModuleShopTags.LOGGER.error("批改失败：scope={} op={}", scope, op, error);
             sendError(player, "batch_apply", "storage_error");
@@ -148,6 +158,9 @@ public final class BatchHandler {
             out.putString("reason", outcome.reason());
             out.putInt("undoDepth", TagStorage.batchService().undoDepth(scope));
             Tags.sendSnapshot(player, out);
+            if (outcome.ok()) {
+                sendList(player, scope);
+            }
         } catch (RuntimeException error) {
             ModuleShopTags.LOGGER.error("撤销失败：scope={}", scope, error);
             sendError(player, "batch_undo", "storage_error");

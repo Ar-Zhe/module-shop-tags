@@ -10,21 +10,32 @@ import org.jetbrains.annotations.Nullable;
  * @param condition 条件树；{@code null} 表示没有条件（恒满足）
  * @param strategy 不满足时的展示策略，{@code null} 回退 {@link DisplayStrategy#DEFAULT}
  * @param lockReason 锁定提示文本，空串表示用默认文案
+ * @param invalid 条件无法解析/校验失败：按"不满足 + 配置错误提示"处理，绝不能当作无绑定放行
  */
-public record Binding(@Nullable ConditionNode condition, DisplayStrategy strategy, String lockReason) {
+public record Binding(@Nullable ConditionNode condition, DisplayStrategy strategy, String lockReason, boolean invalid) {
 
     public Binding {
         strategy = strategy == null ? DisplayStrategy.DEFAULT : strategy;
         lockReason = lockReason == null ? "" : lockReason.trim();
     }
 
-    public static Binding of(@Nullable ConditionNode condition, @Nullable DisplayStrategy strategy, @Nullable String lockReason) {
-        return new Binding(condition, strategy, lockReason);
+    /** 正常绑定（条件可空）。 */
+    public Binding(@Nullable ConditionNode condition, @Nullable DisplayStrategy strategy, @Nullable String lockReason) {
+        this(condition, strategy, lockReason, false);
     }
 
-    /** 没有条件即没有绑定。 */
+    public static Binding of(@Nullable ConditionNode condition, @Nullable DisplayStrategy strategy, @Nullable String lockReason) {
+        return new Binding(condition, strategy, lockReason, false);
+    }
+
+    /** 配置损坏的绑定：保留原始文本由存储层回写，但判定时按不满足处理。 */
+    public static Binding invalid(@Nullable DisplayStrategy strategy, @Nullable String lockReason) {
+        return new Binding(null, strategy, lockReason, true);
+    }
+
+    /** 没有条件即没有绑定；损坏的绑定不能算空。 */
     public boolean empty() {
-        return this.condition == null;
+        return !this.invalid && this.condition == null;
     }
 
     @Override
@@ -35,7 +46,8 @@ public record Binding(@Nullable ConditionNode condition, DisplayStrategy strateg
         if (!(other instanceof Binding binding)) {
             return false;
         }
-        return Objects.equals(this.condition, binding.condition)
+        return this.invalid == binding.invalid
+                && Objects.equals(this.condition, binding.condition)
                 && this.strategy == binding.strategy
                 && this.lockReason.equals(binding.lockReason);
     }

@@ -11,8 +11,13 @@ import net.minecraft.nbt.ListTag;
 public final class ClientDimensionState {
 
     private static volatile List<String> order = List.of();
+    private static volatile Map<String, String> parents = Map.of();
+    private static volatile boolean tree;
+    private static volatile List<String> availableTags = List.of();
+    private static volatile Map<String, String> availableTagNames = Map.of();
     private static volatile Map<String, String> professions = Map.of();
     private static volatile List<String> playerTags = List.of();
+    private static volatile List<Rule> rules = List.of();
     private static volatile String playerName = "";
     private static volatile String error = "";
     private static volatile String accessPlayer = "";
@@ -28,6 +33,11 @@ public final class ClientDimensionState {
     private ClientDimensionState() {
     }
 
+    /** 一条职业规则的客户端快照（服务端回推的只读副本）。 */
+    public record Rule(String id, boolean enabled, int priority, String source, String selector, String match,
+            String profession) {
+    }
+
     public static void apply(CompoundTag tag) {
         switch (tag.getString("kind")) {
             case "dimension_config" -> {
@@ -36,13 +46,41 @@ public final class ClientDimensionState {
                 for (int i = 0; i < orderTag.size(); i++) {
                     nextOrder.add(orderTag.getString(i));
                 }
+                Map<String, String> nextParents = new LinkedHashMap<>();
+                CompoundTag parentsTag = tag.getCompound("parents");
+                for (String key : parentsTag.getAllKeys()) {
+                    nextParents.put(key, parentsTag.getString(key));
+                }
+                List<String> nextAvailable = new ArrayList<>();
+                ListTag availableTag = tag.getList("availableTags", net.minecraft.nbt.Tag.TAG_STRING);
+                for (int i = 0; i < availableTag.size(); i++) {
+                    nextAvailable.add(availableTag.getString(i));
+                }
+                Map<String, String> nextTagNames = new LinkedHashMap<>();
+                CompoundTag tagNames = tag.getCompound("availableTagNames");
+                for (String key : tagNames.getAllKeys()) {
+                    nextTagNames.put(key, tagNames.getString(key));
+                }
                 Map<String, String> nextProfessions = new LinkedHashMap<>();
                 CompoundTag professionsTag = tag.getCompound("professions");
                 for (String key : professionsTag.getAllKeys()) {
                     nextProfessions.put(key, professionsTag.getString(key));
                 }
+                List<Rule> nextRules = new ArrayList<>();
+                ListTag ruleTag = tag.getList("rules", net.minecraft.nbt.Tag.TAG_COMPOUND);
+                for (int i = 0; i < ruleTag.size(); i++) {
+                    CompoundTag object = ruleTag.getCompound(i);
+                    nextRules.add(new Rule(object.getString("id"), object.getBoolean("enabled"),
+                            object.getInt("priority"), object.getString("source"), object.getString("selector"),
+                            object.getString("match"), object.getString("profession")));
+                }
                 order = List.copyOf(nextOrder);
+                parents = Map.copyOf(nextParents);
+                tree = tag.getBoolean("tree");
+                availableTags = List.copyOf(nextAvailable);
+                availableTagNames = Map.copyOf(nextTagNames);
                 professions = Map.copyOf(nextProfessions);
+                rules = List.copyOf(nextRules);
                 error = "";
                 revision++;
             }
@@ -92,8 +130,28 @@ public final class ClientDimensionState {
         return order;
     }
 
+    public static Map<String, String> parents() {
+        return parents;
+    }
+
+    public static boolean tree() {
+        return tree;
+    }
+
+    public static List<String> availableTags() {
+        return availableTags;
+    }
+
+    public static Map<String, String> availableTagNames() {
+        return availableTagNames;
+    }
+
     public static Map<String, String> professions() {
         return professions;
+    }
+
+    public static List<Rule> rules() {
+        return rules;
     }
 
     public static List<String> playerTags() {
@@ -146,7 +204,12 @@ public final class ClientDimensionState {
 
     static void clear() {
         order = List.of();
+        parents = Map.of();
+        tree = false;
+        availableTags = List.of();
+        availableTagNames = Map.of();
         professions = Map.of();
+        rules = List.of();
         playerTags = List.of();
         playerName = "";
         error = "";

@@ -50,7 +50,7 @@ public final class CompatGate {
         try {
             return versionCheck.getAsBoolean()
                     ? new Result(State.ENABLED, "")
-                    : new Result(State.COMPAT_DISABLED, "主模组公共 API 版本低于 1.6.0");
+                    : new Result(State.COMPAT_DISABLED, "主模组公共 API 版本低于 1.7.0");
         } catch (Throwable throwable) {
             return new Result(State.COMPAT_DISABLED, throwable.getClass().getName() + ": " + throwable.getMessage());
         }

@@ -30,6 +30,12 @@ public final class StorageIO {
     private final Path root;
     private final Set<Path> writeBlocked = ConcurrentHashMap.newKeySet();
 
+    /**
+     * 共享文件写锁：bindings.json 等文件由多个作用域（MALL/每日商店/收购）共用，
+     * 按作用域加锁无法阻止两个作用域同时写同一文件，因此写盘统一在这把锁下串行。
+     */
+    private final Object writeLock = new Object();
+
     public StorageIO(Path root) {
         this.root = root.toAbsolutePath().normalize();
     }
@@ -44,6 +50,26 @@ public final class StorageIO {
             throw new IllegalArgumentException("非法文件名：" + fileName);
         }
         return root.resolve(fileName);
+    }
+
+    /** 共享写锁：需要「读-改-写」原子性的调用方在外部同步它（锁顺序：业务锁 → 此锁）。 */
+    public Object writeLock() {
+        return this.writeLock;
+    }
+
+    /** 把现有文件复制为同目录备份；源文件不存在返回 {@code false}。 */
+    public boolean copyFile(Path source, Path target) throws IOException {
+        synchronized (this.writeLock) {
+            if (!Files.isRegularFile(source)) {
+                return false;
+            }
+            if (this.writeBlocked.contains(source.toAbsolutePath().normalize())) {
+                return false;
+            }
+            Files.createDirectories(target.toAbsolutePath().normalize().getParent());
+            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        }
     }
 
     public boolean isWriteBlocked(Path file) {
@@ -85,17 +111,19 @@ public final class StorageIO {
     /** 原子写入文本；目标文件处于"禁止覆盖"状态时不做任何事。 */
     public void writeText(Path file, String content) throws IOException {
         Path target = file.toAbsolutePath().normalize();
-        if (writeBlocked.contains(target)) {
-            LOGGER.warn("配置处于损坏保护状态，跳过写入：{}", target);
-            return;
-        }
-        Files.createDirectories(target.getParent());
-        Path tmp = target.resolveSibling(target.getFileName() + TMP_SUFFIX);
-        Files.writeString(tmp, content, StandardCharsets.UTF_8);
-        try {
-            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException unsupported) {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        synchronized (this.writeLock) {
+            if (writeBlocked.contains(target)) {
+                LOGGER.warn("配置处于损坏保护状态，跳过写入：{}", target);
+                return;
+            }
+            Files.createDirectories(target.getParent());
+            Path tmp = target.resolveSibling(target.getFileName() + TMP_SUFFIX);
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
         }
     }
 
@@ -106,13 +134,15 @@ public final class StorageIO {
      */
     public void appendLine(String fileName, String line) throws IOException {
         Path target = resolve(fileName);
-        if (this.writeBlocked.contains(target)) {
-            LOGGER.warn("配置处于损坏保护状态，跳过审计追加：{}", target);
-            return;
+        synchronized (this.writeLock) {
+            if (this.writeBlocked.contains(target)) {
+                LOGGER.warn("配置处于损坏保护状态，跳过审计追加：{}", target);
+                return;
+            }
+            Files.createDirectories(target.getParent());
+            Files.writeString(target, (line == null ? "" : line) + System.lineSeparator(), StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
-        Files.createDirectories(target.getParent());
-        Files.writeString(target, (line == null ? "" : line) + System.lineSeparator(), StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
     /** 把损坏文件复制一份备份，并阻止后续覆盖写。 */

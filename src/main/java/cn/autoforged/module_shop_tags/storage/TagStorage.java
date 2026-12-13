@@ -3,7 +3,7 @@ package cn.autoforged.module_shop_tags.storage;
 import cn.autoforged.module_shop_tags.bridge.BatchService;
 import cn.autoforged.module_shop_tags.bridge.CatalogScopeIndex;
 import java.nio.file.Path;
-import net.neoforged.fml.loading.FMLPaths;
+import net.minecraftforge.fml.loading.FMLPaths;
 
 /**
  * 配置目录与仓库的单例持有者。
@@ -62,6 +62,8 @@ public final class TagStorage {
                 if (local == null) {
                     local = new BindingRepository(io());
                     local.load();
+                    // 上一次进程若在「准备」与「提交」之间中断，这里按未提交回滚，避免半提交状态被继续使用。
+                    new BatchJournal().recover(io(), local);
                     bindings = local;
                 }
             }

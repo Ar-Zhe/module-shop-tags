@@ -17,6 +17,7 @@ class ProviderRegistryTest {
     @BeforeEach
     void setUp() {
         ProviderRegistry.clearForTests();
+        ProviderRegistry.resetStats();
     }
 
     @AfterEach
@@ -90,6 +91,29 @@ class ProviderRegistryTest {
         });
         ProviderRegistry.register(provider("ok", true, List.of(TagKey.of("ok", "tag"))));
         assertEquals(1, ProviderRegistry.active().size());
+    }
+
+    @Test
+    void scanStatsCountScansFailuresAndTags() {
+        ProviderRegistry.register(provider("ok", true, List.of(TagKey.of("ok", "tag"))));
+        ProviderRegistry.register(new TagProvider() {
+            @Override
+            public String sourceId() {
+                return "boom";
+            }
+
+            @Override
+            public Collection<TagKey> enumerate(ServerPlayer player) {
+                throw new IllegalStateException("scan failed");
+            }
+        });
+        ProviderRegistry.enumerateAll(null);
+        ProviderRegistry.ScanStats stats = ProviderRegistry.stats();
+        assertEquals(1L, stats.playerScans());
+        assertEquals(1L, stats.failures());
+        assertEquals(1L, stats.lastTags());
+        assertEquals(2, stats.providers());
+        assertEquals(1, stats.failedProviders());
     }
 
     @Test

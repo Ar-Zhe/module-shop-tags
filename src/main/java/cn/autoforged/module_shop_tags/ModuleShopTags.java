@@ -4,9 +4,8 @@ import cn.autoforged.module_shop_tags.bridge.BridgeBootstrap;
 import cn.autoforged.module_shop_tags.bridge.CacheInvalidationWiring;
 import cn.autoforged.module_shop_tags.compat.ProviderRegistry;
 import cn.autoforged.module_shop_tags.bridge.CompatBootstrap;
-import net.neoforged.bus.api.IEventBus;
-import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.common.Mod;
+import cn.autoforged.module_shop_tags.network.TagsNetwork;
+import net.minecraftforge.fml.common.Mod;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,7 +22,8 @@ public class ModuleShopTags {
     /** 兼容性相关日志单独一个命名空间，方便管理员只筛这一路。 */
     public static final Logger COMPAT_LOG = LoggerFactory.getLogger(MODID + "/compat");
 
-    public ModuleShopTags(IEventBus modEventBus, ModContainer modContainer) {
+    public ModuleShopTags() {
+        TagsNetwork.register();
         CompatBootstrap.bootstrap();
         if (CompatBootstrap.enabled()) {
             ProviderRegistry.discoverAndRegister();

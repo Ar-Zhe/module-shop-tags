@@ -6,17 +6,17 @@ import cn.autoforged.module_shop.api.event.ShopCatalogChangedEvent;
 import cn.autoforged.module_shop_tags.ModuleShopTags;
 import cn.autoforged.module_shop_tags.cache.PlayerTagCache;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
 
 /**
  * 启用状态下的桥接接线：注册访问策略、监听目录变化失效缓存、玩家离线清缓存。
  *
  * <p>只在 {@link CompatBootstrap} 判定兼容后调用；禁用状态下不注册任何东西。</p>
  */
-@EventBusSubscriber(modid = ModuleShopTags.MODID)
+@Mod.EventBusSubscriber(modid = ModuleShopTags.MODID)
 public final class BridgeBootstrap {
 
     private static volatile boolean installed;

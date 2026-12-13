@@ -154,7 +154,7 @@ public final class BatchFallbackScreen extends Screen {
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(g, mouseX, mouseY, partialTick);
+        this.renderBackground(g);
         g.drawCenteredString(this.font, this.title, this.width / 2, 6, 0xFFFFFF);
         List<ClientBatchState.Row> rows = this.rows();
         int from = Math.min(rows.size(), this.page * ROWS);
@@ -230,16 +230,15 @@ public final class BatchFallbackScreen extends Screen {
     }
 
     @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (scrollX != 0) {
-            this.page = Math.max(0, this.page - (int) Math.signum(scrollX));
-            return true;
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (delta == 0) {
+            return super.mouseScrolled(mouseX, mouseY, delta);
         }
         if (mouseX >= this.width - 210.0D) {
-            this.tagScroll = Math.max(0, this.tagScroll - (int) Math.signum(scrollY) * 2);
+            this.tagScroll = Math.max(0, this.tagScroll - (int) Math.signum(delta) * 2);
             return true;
         }
-        this.page = Math.max(0, this.page + (int) Math.signum(scrollY));
+        this.page = Math.max(0, this.page + (int) Math.signum(delta));
         return true;
     }
 

@@ -16,7 +16,8 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
-import net.neoforged.neoforge.server.ServerLifecycleHooks;
+import net.minecraft.nbt.StringTag;
+import net.minecraftforge.server.ServerLifecycleHooks;
 
 /**
  * 构建下发给标签面板的快照数据。
@@ -53,9 +54,16 @@ public final class TagPanelService {
             tag.putString("groupId", definition.groupId());
             tag.putInt("sortOrder", definition.sortOrder());
             tag.putBoolean("enabled", definition.enabled());
+            tag.putInt("validityDays", definition.validityDays());
+            tag.putLong("expiresAt", definition.expiresAt());
             tags.add(tag);
         }
         root.put("tags", tags);
+        ListTag stageOrder = new ListTag();
+        for (TagKey key : TagStorage.stageOrder().list()) {
+            stageOrder.add(StringTag.valueOf(key.id()));
+        }
+        root.put("stageOrder", stageOrder);
         ListTag providers = new ListTag();
         List<TagProvider> all = ProviderRegistry.all();
         for (TagProvider provider : all) {
@@ -75,6 +83,20 @@ public final class TagPanelService {
         root.put("providers", providers);
         root.putLong("generatedAt", System.currentTimeMillis());
         return root;
+    }
+
+    /** 单个标签被多少条绑定引用（删除前的影响面提示；不依赖目录是否仍存在）。 */
+    public static int usageCount(TagKey key) {
+        if (key == null) {
+            return 0;
+        }
+        int count = 0;
+        for (var binding : TagStorage.bindings().bindings().values()) {
+            if (binding.tags().contains(key)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**

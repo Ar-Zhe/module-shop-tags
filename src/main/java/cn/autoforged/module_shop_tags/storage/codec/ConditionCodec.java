@@ -31,23 +31,18 @@ public final class ConditionCodec {
         if (node == null) {
             return out;
         }
-        switch (node) {
-            case TagNode tag -> {
-                out.addProperty("type", "tag");
-                out.addProperty("key", tag.key().id());
-            }
-            case NotNode not -> {
-                out.addProperty("type", "not");
-                out.add("child", toJson(not.child()));
-            }
-            case AndNode and -> {
-                out.addProperty("type", "and");
-                out.add("children", children(and.children()));
-            }
-            case OrNode or -> {
-                out.addProperty("type", "or");
-                out.add("children", children(or.children()));
-            }
+        if (node instanceof TagNode tag) {
+            out.addProperty("type", "tag");
+            out.addProperty("key", tag.key().id());
+        } else if (node instanceof NotNode not) {
+            out.addProperty("type", "not");
+            out.add("child", toJson(not.child()));
+        } else if (node instanceof AndNode and) {
+            out.addProperty("type", "and");
+            out.add("children", children(and.children()));
+        } else if (node instanceof OrNode or) {
+            out.addProperty("type", "or");
+            out.add("children", children(or.children()));
         }
         return out;
     }

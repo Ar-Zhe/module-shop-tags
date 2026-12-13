@@ -48,12 +48,19 @@ public final class ConditionValidator {
     }
 
     private static Result checkStructure(ConditionNode node) {
-        return switch (node) {
-            case TagNode tag -> tag.key() == null || tag.key().isBlank() ? Result.fail(BLANK_TAG) : Result.ok();
-            case NotNode not -> checkStructure(not.child());
-            case AndNode and -> checkChildren(and.children());
-            case OrNode or -> checkChildren(or.children());
-        };
+        if (node instanceof TagNode tag) {
+            return tag.key() == null || tag.key().isBlank() ? Result.fail(BLANK_TAG) : Result.ok();
+        }
+        if (node instanceof NotNode not) {
+            return checkStructure(not.child());
+        }
+        if (node instanceof AndNode and) {
+            return checkChildren(and.children());
+        }
+        if (node instanceof OrNode or) {
+            return checkChildren(or.children());
+        }
+        return Result.fail(EMPTY);
     }
 
     private static Result checkChildren(java.util.List<ConditionNode> children) {

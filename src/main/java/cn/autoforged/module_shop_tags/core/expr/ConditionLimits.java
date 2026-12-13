@@ -18,12 +18,19 @@ public final class ConditionLimits {
         if (node == null) {
             return 0;
         }
-        return switch (node) {
-            case TagNode ignored -> 1;
-            case NotNode not -> 1 + depth(not.child());
-            case AndNode and -> 1 + maxDepth(and.children());
-            case OrNode or -> 1 + maxDepth(or.children());
-        };
+        if (node instanceof TagNode) {
+            return 1;
+        }
+        if (node instanceof NotNode not) {
+            return 1 + depth(not.child());
+        }
+        if (node instanceof AndNode and) {
+            return 1 + maxDepth(and.children());
+        }
+        if (node instanceof OrNode or) {
+            return 1 + maxDepth(or.children());
+        }
+        return 1;
     }
 
     /** 节点总数（含根）。 */
@@ -31,12 +38,19 @@ public final class ConditionLimits {
         if (node == null) {
             return 0;
         }
-        return switch (node) {
-            case TagNode ignored -> 1;
-            case NotNode not -> 1 + nodes(not.child());
-            case AndNode and -> 1 + sumNodes(and.children());
-            case OrNode or -> 1 + sumNodes(or.children());
-        };
+        if (node instanceof TagNode) {
+            return 1;
+        }
+        if (node instanceof NotNode not) {
+            return 1 + nodes(not.child());
+        }
+        if (node instanceof AndNode and) {
+            return 1 + sumNodes(and.children());
+        }
+        if (node instanceof OrNode or) {
+            return 1 + sumNodes(or.children());
+        }
+        return 1;
     }
 
     private static int maxDepth(java.util.List<ConditionNode> children) {
