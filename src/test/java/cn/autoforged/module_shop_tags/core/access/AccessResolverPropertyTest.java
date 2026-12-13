@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import cn.autoforged.module_shop.api.access.AccessDecision;
 import cn.autoforged.module_shop.api.access.AccessState;
 import cn.autoforged.module_shop_tags.core.expr.TagNode;
+import org.junit.jupiter.api.Test;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import cn.autoforged.module_shop_tags.core.model.EffectiveTagSet;
 import cn.autoforged.module_shop_tags.core.model.TagKey;
@@ -61,6 +62,32 @@ class AccessResolverPropertyTest {
             assertSame(AccessState.HIDDEN, decision.state());
             assertNull(decision.lockReason());
         }
+    }
+
+    @Test
+    void invalidConditionNeverAllows() {
+        // 配置损坏的绑定必须按“不满足”处理，而不是退化成无绑定放行。
+        for (DisplayStrategy strategy : DisplayStrategy.values()) {
+            AccessDecision decision = AccessResolver.decide(
+                    Binding.invalid(strategy, ""), EffectiveTagSet.of(Set.of(NEEDED)));
+            if (strategy == DisplayStrategy.LOCK_IF_UNMET) {
+                assertSame(AccessState.LOCKED, decision.state());
+                assertTrue(decision.lockReason().getContents() instanceof TranslatableContents);
+                assertEquals("msg.module_shop_tags.lock_config_error",
+                        ((TranslatableContents) decision.lockReason().getContents()).getKey());
+            } else {
+                assertSame(AccessState.HIDDEN, decision.state());
+                assertNull(decision.lockReason());
+            }
+        }
+    }
+
+    @Test
+    void unknownTagUnderNotIsNotAllow() {
+        TagKey orphan = TagKey.parse("kubejs:not_loaded");
+        Binding binding = new Binding(new cn.autoforged.module_shop_tags.core.expr.NotNode(new TagNode(orphan)),
+                DisplayStrategy.LOCK_IF_UNMET, "");
+        assertSame(AccessState.LOCKED, AccessResolver.decide(binding, EffectiveTagSet.empty(), key -> true).state());
     }
 
     @Property(tries = 100)

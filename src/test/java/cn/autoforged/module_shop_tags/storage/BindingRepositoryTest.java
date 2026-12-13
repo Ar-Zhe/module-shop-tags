@@ -93,6 +93,34 @@ class BindingRepositoryTest {
     }
 
     @Test
+    void invalidConditionIsQuarantinedAndPreserved(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve(BindingRepository.FILE_NAME);
+        Files.writeString(file,
+                "{\"schemaVersion\":1,\"bindings\":{\"e-a\":{\"tags\":[],\"condition\":\"not-a-condition\",\"strategy\":\"lock_if_unmet\"}}}");
+        BindingRepository repository = new BindingRepository(new StorageIO(dir));
+        repository.load();
+        BindingRepository.Binding binding = repository.binding("e-a");
+        assertFalse(binding == null);
+        assertTrue(binding.invalid());
+        assertTrue(binding.access().invalid());
+        assertFalse(binding.isEmpty());
+
+        // 再保存时原文必须保留，管理员修复前不丢数据、不静默删除。
+        repository.setTags("e-b", tags("stage:iron"));
+        repository.save();
+        assertTrue(Files.readString(file).contains("not-a-condition"));
+
+        BindingRepository reloaded = new BindingRepository(new StorageIO(dir));
+        reloaded.load();
+        assertTrue(reloaded.binding("e-a").invalid());
+
+        // 写入合法条件后隔离状态解除。
+        reloaded.setAccess("e-a", new cn.autoforged.module_shop_tags.core.expr.TagNode(TagKey.parse("stage:iron")),
+                cn.autoforged.module_shop_tags.core.access.DisplayStrategy.LOCK_IF_UNMET, "");
+        assertFalse(reloaded.binding("e-a").invalid());
+    }
+
+    @Test
     void entriesWithoutTagsAreIgnoredOnLoad(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve(BindingRepository.FILE_NAME),
                 "{\"schemaVersion\":1,\"bindings\":{\"e-a\":{\"tags\":[]},\"e-b\":{\"tags\":[\"stage:iron\"]}}}");

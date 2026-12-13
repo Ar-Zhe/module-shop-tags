@@ -14,6 +14,10 @@ public final class TagDefinition implements Comparable<TagDefinition> {
     private String groupId;
     private int sortOrder;
     private boolean enabled;
+    /** 有效期天数；0 表示永久。 */
+    private int validityDays;
+    /** 到期的服务器时间戳（毫秒）；0 表示永久。 */
+    private long expiresAt;
 
     public TagDefinition(TagKey key, String displayName, String groupId, int sortOrder, boolean enabled) {
         this.key = Objects.requireNonNull(key, "key");
@@ -46,6 +50,29 @@ public final class TagDefinition implements Comparable<TagDefinition> {
 
     public boolean enabled() {
         return enabled;
+    }
+
+    public int validityDays() {
+        return validityDays;
+    }
+
+    /** 到期的服务器时间戳；0 表示永久。 */
+    public long expiresAt() {
+        return expiresAt;
+    }
+
+    public boolean expired(long now) {
+        return this.expiresAt > 0L && now >= this.expiresAt;
+    }
+
+    /** 启用且未过期才算真正可用。 */
+    public boolean usable(long now) {
+        return this.enabled && !expired(now);
+    }
+
+    public void setValidity(int validityDays, long expiresAt) {
+        this.validityDays = Math.max(0, validityDays);
+        this.expiresAt = this.validityDays == 0 ? 0L : Math.max(0L, expiresAt);
     }
 
     public void setDisplayName(String displayName) {

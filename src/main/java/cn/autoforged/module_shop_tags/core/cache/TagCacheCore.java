@@ -4,6 +4,7 @@ import cn.autoforged.module_shop_tags.core.model.EffectiveTagSet;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -20,6 +21,12 @@ public final class TagCacheCore {
     private final long ttlMs;
     private final LongSupplier clock;
     private final Map<UUID, Entry> cache = new ConcurrentHashMap<>();
+    private final LongAdder hits = new LongAdder();
+    private final LongAdder misses = new LongAdder();
+    private final LongAdder forced = new LongAdder();
+    private final LongAdder computes = new LongAdder();
+    private final LongAdder invalidations = new LongAdder();
+    private final LongAdder invalidateAlls = new LongAdder();
 
     private record Entry(EffectiveTagSet tags, long version, long expiresAt) {
     }
@@ -38,6 +45,29 @@ public final class TagCacheCore {
     }
 
     /**
+     * 计数桩（任务 8.8 / 7.13）：给诊断命令与人工验收提供"命中/未命中/强制刷新/失效"的可读证据，
+     * 不参与判定逻辑，也不上报到任何外部服务。
+     */
+    public record Stats(long hits, long misses, long forced, long computes, long invalidations, long invalidateAlls,
+            long cached) {
+    }
+
+    public Stats stats() {
+        return new Stats(this.hits.sum(), this.misses.sum(), this.forced.sum(), this.computes.sum(),
+                this.invalidations.sum(), this.invalidateAlls.sum(), this.cache.size());
+    }
+
+    /** 清零计数（不影响缓存内容），仅用于诊断前后对照。 */
+    public void resetStats() {
+        this.hits.reset();
+        this.misses.reset();
+        this.forced.reset();
+        this.computes.reset();
+        this.invalidations.reset();
+        this.invalidateAlls.reset();
+    }
+
+    /**
      * 取玩家有效标签。
      *
      * @param playerId   玩家
@@ -53,8 +83,14 @@ public final class TagCacheCore {
         if (!forceFresh) {
             Entry entry = this.cache.get(playerId);
             if (entry != null && entry.version() == version && now < entry.expiresAt()) {
+                this.hits.increment();
                 return entry.tags();
             }
+        }
+        if (forceFresh) {
+            this.forced.increment();
+        } else {
+            this.misses.increment();
         }
         EffectiveTagSet tags;
         try {
@@ -65,17 +101,20 @@ public final class TagCacheCore {
         if (tags == null) {
             tags = EffectiveTagSet.empty();
         }
+        this.computes.increment();
         this.cache.put(playerId, new Entry(tags, version, now + this.ttlMs));
         return tags;
     }
 
     public void invalidate(UUID playerId) {
         if (playerId != null) {
+            this.invalidations.increment();
             this.cache.remove(playerId);
         }
     }
 
     public void invalidateAll() {
+        this.invalidateAlls.increment();
         this.cache.clear();
     }
 

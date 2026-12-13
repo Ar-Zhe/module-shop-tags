@@ -6,17 +6,23 @@ import cn.autoforged.module_shop_tags.ModuleShopTags;
 import cn.autoforged.module_shop_tags.bridge.CatalogScopeIndex;
 import cn.autoforged.module_shop_tags.bridge.TagAccessPolicy;
 import cn.autoforged.module_shop_tags.cache.PlayerTagCache;
+import cn.autoforged.module_shop_tags.compat.FtbQuestsProvider;
 import cn.autoforged.module_shop_tags.core.access.AccessResolver;
 import cn.autoforged.module_shop_tags.core.batch.ShopScopeRef;
 import cn.autoforged.module_shop_tags.core.expr.ConditionInspector;
+import cn.autoforged.module_shop_tags.core.facts.ProfessionRule;
 import cn.autoforged.module_shop_tags.core.model.EffectiveTagSet;
+import cn.autoforged.module_shop_tags.core.model.TagDefinition;
 import cn.autoforged.module_shop_tags.core.model.TagKey;
-import cn.autoforged.module_shop_tags.storage.BindingRepository;
-import cn.autoforged.module_shop_tags.storage.TagStorage;
 import cn.autoforged.module_shop_tags.network.Tags;
+import cn.autoforged.module_shop_tags.storage.BindingRepository;
+import cn.autoforged.module_shop_tags.storage.StageOrderRepository;
 import cn.autoforged.module_shop_tags.storage.TagStorage;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -26,6 +32,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
 /**
  * 维度配置（阶段顺序 + 职业映射）与玩家标签查询的服务端处理。
@@ -46,23 +53,51 @@ public final class DimensionConfigHandler {
         switch (request.getString("action")) {
             case "dimension_config" -> Tags.sendSnapshot(player, config());
             case "dimension_save" -> save(player, request);
+            case "profession_rule_save" -> saveRule(player, request);
+            case "profession_rule_delete" -> deleteRule(player, request);
             case "player_tags" -> queryPlayer(player, request);
+            case "player_tag_grant" -> modifyPlayerTag(player, request, true);
+            case "player_tag_revoke" -> modifyPlayerTag(player, request, false);
             case "access_test" -> accessTest(player, request);
             default -> ModuleShopTags.LOGGER.debug("未知的维度配置动作：{}", request.getString("action"));
         }
     }
 
     private static void save(ServerPlayer player, CompoundTag request) {
-        List<TagKey> order = new ArrayList<>();
         ListTag orderTag = request.getList("order", Tag.TAG_STRING);
-        for (int i = 0; i < orderTag.size() && i < MAX_STAGES; i++) {
+        if (orderTag.size() > MAX_STAGES) {
+            Tags.sendSnapshot(player, error("too_many_stages"));
+            return;
+        }
+        List<TagKey> order = new ArrayList<>();
+        for (int i = 0; i < orderTag.size(); i++) {
             TagKey key = TagKey.parse(orderTag.getString(i));
-            if (key == null || key.isBlank() || !"stage".equals(key.source())) {
+            if (key == null || key.isBlank()) {
                 Tags.sendSnapshot(player, error("invalid_stage"));
                 return;
             }
             if (!order.contains(key)) {
                 order.add(key);
+            }
+        }
+        // 树模式：父子边只描述继承方向，兄弟分支互不继承；线性模式保留旧的顺序语义。
+        boolean tree = request.getBoolean("tree");
+        Map<TagKey, TagKey> parents = new LinkedHashMap<>();
+        if (tree) {
+            CompoundTag parentTag = request.getCompound("parents");
+            for (String rawChild : parentTag.getAllKeys()) {
+                TagKey child = TagKey.parse(rawChild);
+                TagKey parent = TagKey.parse(parentTag.getString(rawChild));
+                if (child == null || parent == null) {
+                    Tags.sendSnapshot(player, error("invalid_parent"));
+                    return;
+                }
+                parents.put(child, parent);
+            }
+            String treeError = StageOrderRepository.validateTree(order, parents);
+            if (!treeError.isEmpty()) {
+                Tags.sendSnapshot(player, error(treeError));
+                return;
             }
         }
         CompoundTag professions = request.getCompound("professions");
@@ -87,8 +122,13 @@ public final class DimensionConfigHandler {
             parsed.add(Map.entry(playerId, profession));
         }
         try {
-            TagStorage.stageOrder().setOrder(order);
-            TagStorage.stageOrder().save();
+            StageOrderRepository stageOrder = TagStorage.stageOrder();
+            if (tree) {
+                stageOrder.setTree(order, parents);
+            } else {
+                stageOrder.setOrder(order);
+            }
+            stageOrder.save();
             var professionsRepo = TagStorage.professions();
             for (Map.Entry<UUID, String> entry : parsed) {
                 professionsRepo.setProfession(entry.getKey(), entry.getValue());
@@ -99,6 +139,9 @@ public final class DimensionConfigHandler {
                 }
             }
             professionsRepo.save();
+        } catch (IllegalArgumentException exception) {
+            Tags.sendSnapshot(player, error("invalid_tree"));
+            return;
         } catch (IOException exception) {
             ModuleShopTags.LOGGER.error("维度配置写盘失败", exception);
             Tags.sendSnapshot(player, error("storage_error"));
@@ -126,6 +169,64 @@ public final class DimensionConfigHandler {
             Tags.sendSnapshot(requester, error("player_not_found"));
             return;
         }
+        sendPlayerTags(requester, target);
+    }
+
+    /** 手动改标签：阶段/自定义/实体标签写到玩家实体标签，职业写职业映射；其它来源拒绝。 */
+    private static void modifyPlayerTag(ServerPlayer requester, CompoundTag request, boolean grant) {
+        String name = request.getString("name").trim();
+        ServerPlayer target = findPlayer(requester.getServer(), name);
+        if (target == null) {
+            Tags.sendSnapshot(requester, error("player_not_found"));
+            return;
+        }
+        TagKey key = TagKey.parse(request.getString("key"));
+        if (key == null || key.isBlank()) {
+            Tags.sendSnapshot(requester, error("invalid_tag"));
+            return;
+        }
+        if (TagStorage.repository().tag(key).isEmpty()) {
+            Tags.sendSnapshot(requester, error("unknown_tag"));
+            return;
+        }
+        String source = key.source();
+        if ("profession".equals(source)) {
+            var repository = TagStorage.professions();
+            String current = repository.profession(target.getUUID()).orElse("");
+            if (grant) {
+                if (!key.rawId().equals(current) && !repository.setProfession(target.getUUID(), key.rawId())) {
+                    Tags.sendSnapshot(requester, error("invalid_tag"));
+                    return;
+                }
+            } else {
+                if (!key.rawId().equals(current)) {
+                    sendPlayerTags(requester, target);
+                    return;
+                }
+                repository.removeProfession(target.getUUID());
+            }
+            try {
+                repository.save();
+            } catch (IOException exception) {
+                ModuleShopTags.LOGGER.error("职业映射写盘失败", exception);
+                Tags.sendSnapshot(requester, error("storage_error"));
+                return;
+            }
+        } else if ("stage".equals(source) || "custom".equals(source) || "entity_tag".equals(source)) {
+            if (grant) {
+                target.addTag(key.rawId());
+            } else {
+                target.removeTag(key.rawId());
+            }
+        } else {
+            Tags.sendSnapshot(requester, error("unsupported_source"));
+            return;
+        }
+        PlayerTagCache.invalidate(target.getUUID());
+        sendPlayerTags(requester, target);
+    }
+
+    private static void sendPlayerTags(ServerPlayer requester, ServerPlayer target) {
         EffectiveTagSet tags = PlayerTagCache.effectiveTags(target, true);
         CompoundTag out = new CompoundTag();
         out.putString("kind", "player_tags");
@@ -211,12 +312,150 @@ public final class DimensionConfigHandler {
             order.add(net.minecraft.nbt.StringTag.valueOf(key.id()));
         }
         out.put("order", order);
+        var stage = TagStorage.stageOrder().order();
+        out.putBoolean("tree", stage.tree());
+        CompoundTag parents = new CompoundTag();
+        for (Map.Entry<TagKey, TagKey> entry : stage.parents().entrySet()) {
+            parents.putString(entry.getKey().id(), entry.getValue().id());
+        }
+        out.put("parents", parents);
+        out.put("availableTags", availableTags());
+        out.put("availableTagNames", availableTagNames());
         CompoundTag professions = new CompoundTag();
         for (Map.Entry<UUID, String> entry : TagStorage.professions().professions().entrySet()) {
             professions.putString(entry.getKey().toString(), entry.getValue());
         }
         out.put("professions", professions);
+        out.put("rules", ruleList());
         return out;
+    }
+
+    /** 供阶段图选择器使用：当前阶段 + 已定义标签 + 在线玩家实际生效标签（去重最多 512）。 */
+    private static ListTag availableTags() {
+        LinkedHashSet<TagKey> keys = new LinkedHashSet<>(TagStorage.stageOrder().list());
+        for (TagDefinition definition : TagStorage.repository().tags()) {
+            keys.add(definition.key());
+        }
+        keys.addAll(FtbQuestsProvider.knownQuestTitles().keySet());
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            for (ServerPlayer online : server.getPlayerList().getPlayers()) {
+                if (keys.size() >= 512) {
+                    break;
+                }
+                try {
+                    keys.addAll(PlayerTagCache.effectiveTags(online, false).all());
+                } catch (RuntimeException exception) {
+                    ModuleShopTags.LOGGER.debug("枚举在线玩家标签失败：{}", online.getGameProfile().getName(), exception);
+                }
+            }
+        }
+        List<TagKey> sorted = new ArrayList<>(keys);
+        sorted.sort(Comparator.comparing((TagKey key) -> !"stage".equals(key.source()))
+                .thenComparing(TagKey::id));
+        ListTag out = new ListTag();
+        for (TagKey key : sorted.subList(0, Math.min(512, sorted.size()))) {
+            out.add(StringTag.valueOf(key.id()));
+        }
+        return out;
+    }
+
+    private static CompoundTag availableTagNames() {
+        CompoundTag out = new CompoundTag();
+        FtbQuestsProvider.knownQuestTitles().forEach((key, title) -> {
+            if (title != null && !title.isBlank()) {
+                out.putString(key.id(), title);
+            }
+        });
+        return out;
+    }
+
+    private static ListTag ruleList() {
+        ListTag list = new ListTag();
+        for (ProfessionRule rule : TagStorage.professions().rules()) {
+            CompoundTag object = new CompoundTag();
+            object.putString("id", rule.id());
+            object.putBoolean("enabled", rule.enabled());
+            object.putInt("priority", rule.priority());
+            object.putString("source", rule.source());
+            object.putString("selector", rule.selector() == null ? "" : rule.selector());
+            object.putString("match", rule.match().name().toLowerCase(java.util.Locale.ROOT));
+            object.putString("profession", rule.profession());
+            list.add(object);
+        }
+        return list;
+    }
+
+    /** 新增或按 id 覆盖一条职业规则（需求 9.8）。 */
+    private static void saveRule(ServerPlayer player, CompoundTag request) {
+        String id = request.getString("id").trim();
+        if (id.isEmpty() || id.length() > ProfessionRule.MAX_TEXT) {
+            Tags.sendSnapshot(player, error("invalid_id"));
+            return;
+        }
+        String source = request.getString("source").trim();
+        String selector = request.getString("selector").trim();
+        String profession = request.getString("profession").trim();
+        ProfessionRule.Match match = ProfessionRule.Match.parse(request.getString("match"));
+        int priority = request.getInt("priority");
+        boolean enabled = !request.contains("enabled") || request.getBoolean("enabled");
+        if (match == null) {
+            Tags.sendSnapshot(player, error("invalid_rule"));
+            return;
+        }
+        ProfessionRule rule = new ProfessionRule(id, enabled, priority, source, selector, match, profession);
+        if (!rule.valid()) {
+            Tags.sendSnapshot(player, error("invalid_rule"));
+            return;
+        }
+        var repository = TagStorage.professions();
+        List<ProfessionRule> next = new ArrayList<>(repository.rules());
+        boolean replaced = false;
+        for (int i = 0; i < next.size(); i++) {
+            if (next.get(i).id().equals(id)) {
+                next.set(i, rule);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            if (next.size() >= ProfessionRule.MAX_RULES) {
+                Tags.sendSnapshot(player, error("too_many_rules"));
+                return;
+            }
+            next.add(rule);
+        }
+        if (!repository.setRules(next)) {
+            Tags.sendSnapshot(player, config());
+            return;
+        }
+        commit(player);
+    }
+
+    private static void deleteRule(ServerPlayer player, CompoundTag request) {
+        String id = request.getString("id").trim();
+        var repository = TagStorage.professions();
+        List<ProfessionRule> next = new ArrayList<>(repository.rules());
+        boolean removed = next.removeIf(rule -> rule.id().equals(id));
+        if (!removed) {
+            Tags.sendSnapshot(player, error("not_found"));
+            return;
+        }
+        repository.setRules(next);
+        commit(player);
+    }
+
+    /** 规则变更后统一写盘；失败回 storage_error 并保留内存态（下一次保存可重试）。 */
+    private static void commit(ServerPlayer player) {
+        try {
+            TagStorage.professions().save();
+        } catch (IOException exception) {
+            ModuleShopTags.LOGGER.error("职业规则写盘失败", exception);
+            Tags.sendSnapshot(player, error("storage_error"));
+            return;
+        }
+        PlayerTagCache.invalidateAll();
+        Tags.sendSnapshot(player, config());
     }
 
     private static CompoundTag error(String code) {

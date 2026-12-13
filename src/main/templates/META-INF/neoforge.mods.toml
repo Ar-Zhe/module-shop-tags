@@ -7,6 +7,8 @@ issueTrackerURL = "https://github.com/"
 modId = "${mod_id}"
 version = "${mod_version}"
 displayName = "${mod_name}"
+logoFile = "logo.png"
+authors = "Ar_Zhe"
 description = '''''
 Module-Shop 的附属模组：为购物城、每日商店与每日收购引入标签与条件体系。
 '''''

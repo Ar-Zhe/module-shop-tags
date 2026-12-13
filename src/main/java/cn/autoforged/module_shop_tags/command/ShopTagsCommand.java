@@ -6,6 +6,8 @@ import cn.autoforged.module_shop_tags.ModuleShopTags;
 import cn.autoforged.module_shop_tags.bridge.CompatBootstrap;
 import cn.autoforged.module_shop_tags.bridge.TagAccessPolicy;
 import cn.autoforged.module_shop_tags.cache.PlayerTagCache;
+import cn.autoforged.module_shop_tags.compat.ProviderRegistry;
+import cn.autoforged.module_shop_tags.core.cache.TagCacheCore;
 import cn.autoforged.module_shop_tags.core.access.Binding;
 import cn.autoforged.module_shop_tags.core.batch.ShopScopeRef;
 import cn.autoforged.module_shop_tags.core.expr.ConditionInspector;
@@ -94,6 +96,15 @@ public final class ShopTagsCommand {
         BindingRepository repository = TagStorage.bindings();
         source.sendSuccess(() -> Component.literal("bindings: " + repository.bindings().size()
                 + "  version: " + repository.version()), false);
+        TagCacheCore.Stats cache = PlayerTagCache.stats();
+        source.sendSuccess(() -> Component.literal("cache: hits=" + cache.hits() + " misses=" + cache.misses()
+                + " forced=" + cache.forced() + " computes=" + cache.computes() + " invalidations="
+                + cache.invalidations() + " invalidateAlls=" + cache.invalidateAlls() + " cached=" + cache.cached()),
+                false);
+        ProviderRegistry.ScanStats scans = ProviderRegistry.stats();
+        source.sendSuccess(() -> Component.literal("scans: player=" + scans.playerScans() + " item=" + scans.itemScans()
+                + " failures=" + scans.failures() + " lastTags=" + scans.lastTags() + " lastMs="
+                + (scans.lastNanos() / 1_000_000L)), false);
         source.sendSuccess(() -> Component.literal("files: " + TagStorage.io().root()), false);
         return Command.SINGLE_SUCCESS;
     }

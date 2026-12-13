@@ -35,6 +35,8 @@ import org.slf4j.LoggerFactory;
 public final class BindingRepository implements BatchStore {
 
     public static final String FILE_NAME = "bindings.json";
+    /** 最近一次成功写入前的完整文件（持久备份，供崩溃恢复与人工比对）。 */
+    public static final String BACKUP_NAME = "bindings.json.bak";
 
     private static final Logger LOGGER = LoggerFactory.getLogger("module_shop_tags/storage");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -71,7 +73,7 @@ public final class BindingRepository implements BatchStore {
     }
 
     /** 读取磁盘内容；文件缺失或损坏时保持空配置（损坏文件已被备份且阻止覆盖）。 */
-    public void load() {
+    public synchronized void load() {
         this.bindings.clear();
         this.dirty = false;
         JsonObject root = this.io.read(this.file, text -> GSON.fromJson(text, JsonObject.class));
@@ -100,7 +102,7 @@ public final class BindingRepository implements BatchStore {
     }
 
     /** 有改动时原子写盘；写失败抛 {@link IOException}，由事务层回滚。 */
-    public void save() throws IOException {
+    public synchronized void save() throws IOException {
         if (!this.dirty) {
             return;
         }
@@ -114,7 +116,12 @@ public final class BindingRepository implements BatchStore {
             out.add(entry.getKey(), entry.getValue().write());
         }
         root.add("bindings", out);
-        this.io.writeText(this.file, GSON.toJson(root));
+        String json = GSON.toJson(root);
+        synchronized (this.io.writeLock()) {
+            // 先留一份持久的前像：即使进程在写盘中途崩溃，也能从 .bak 恢复到最后一次成功状态。
+            this.io.copyFile(this.file, this.io.resolve(BACKUP_NAME));
+            this.io.writeText(this.file, json);
+        }
         this.dirty = false;
     }
 
@@ -123,17 +130,17 @@ public final class BindingRepository implements BatchStore {
     }
 
     /** 全局绑定版本号，任一绑定变化都会递增；供访问策略指纹使用。 */
-    public long version() {
+    public synchronized long version() {
         return this.version;
     }
 
     /** 某商店的绑定版本号；未知作用域返回 0。 */
-    public long version(ShopScopeRef scope) {
+    public synchronized long version(ShopScopeRef scope) {
         return scope == null ? 0L : this.scopeVersions.getOrDefault(scope, 0L);
     }
 
     /** 写入方在改动某商店的绑定后调用，使该商店的玩家视图指纹失效。 */
-    public void touch(ShopScopeRef scope) {
+    public synchronized void touch(ShopScopeRef scope) {
         this.version++;
         if (scope != null) {
             this.scopeVersions.merge(scope, 1L, Long::sum);
@@ -141,16 +148,17 @@ public final class BindingRepository implements BatchStore {
     }
 
     /** 只读视图，供界面与命令展示。 */
-    public Map<String, Binding> bindings() {
-        return Collections.unmodifiableMap(this.bindings);
+    public synchronized Map<String, Binding> bindings() {
+        // 快照：界面/命令遍历时不会被并发批改触发 ConcurrentModificationException。
+        return Map.copyOf(this.bindings);
     }
 
-    public Binding binding(String entryId) {
+    public synchronized Binding binding(String entryId) {
         return this.bindings.get(entryId == null ? "" : entryId);
     }
 
     /** 删除条目（阶段 6 的条件/策略清空后调用）。 */
-    public void remove(String entryId) {
+    public synchronized void remove(String entryId) {
         if (this.bindings.remove(entryId) != null) {
             this.dirty = true;
             this.version++;
@@ -158,7 +166,7 @@ public final class BindingRepository implements BatchStore {
     }
 
     /** 设置条件/策略/提示；条件为 {@code null} 表示清除绑定，条目其余部分为空时整条移除。 */
-    public boolean setAccess(String entryId, ConditionNode condition, DisplayStrategy strategy, String lockReason) {
+    public synchronized boolean setAccess(String entryId, ConditionNode condition, DisplayStrategy strategy, String lockReason) {
         String key = entryId == null ? "" : entryId.trim();
         if (key.isEmpty()) {
             return false;
@@ -176,13 +184,13 @@ public final class BindingRepository implements BatchStore {
     }
 
     @Override
-    public Set<TagKey> tagsOf(String entryId) {
+    public synchronized Set<TagKey> tagsOf(String entryId) {
         Binding binding = this.bindings.get(entryId);
         return binding == null ? Set.of() : binding.tags();
     }
 
     @Override
-    public void setTags(String entryId, Set<TagKey> tags) {
+    public synchronized void setTags(String entryId, Set<TagKey> tags) {
         String key = entryId == null ? "" : entryId.trim();
         if (key.isEmpty()) {
             return;
@@ -198,7 +206,7 @@ public final class BindingRepository implements BatchStore {
     }
 
     @Override
-    public boolean exists(String entryId, ShopScopeRef scope) {
+    public synchronized boolean exists(String entryId, ShopScopeRef scope) {
         String key = entryId == null ? "" : entryId.trim();
         return !key.isEmpty() && scope != null && this.scopeIndex.contains(key, scope);
     }
@@ -210,10 +218,13 @@ public final class BindingRepository implements BatchStore {
         private ConditionNode condition;
         private DisplayStrategy strategy = DisplayStrategy.DEFAULT;
         private String lockReason = "";
+        /** 条件无法解析/校验失败：保留原文回写，判定按不满足处理（不能静默变成无绑定）。 */
+        private boolean invalid;
+        private String invalidCondition = "";
 
         /** 转为纯逻辑内核的绑定对象（条件为空即无绑定）。 */
         public cn.autoforged.module_shop_tags.core.access.Binding access() {
-            return new cn.autoforged.module_shop_tags.core.access.Binding(this.condition, this.strategy, this.lockReason);
+            return new cn.autoforged.module_shop_tags.core.access.Binding(this.condition, this.strategy, this.lockReason, this.invalid);
         }
 
         public ConditionNode condition() {
@@ -240,6 +251,8 @@ public final class BindingRepository implements BatchStore {
             this.condition = next;
             this.strategy = strategy;
             this.lockReason = reason;
+            this.invalid = false;
+            this.invalidCondition = "";
             return true;
         }
 
@@ -266,7 +279,12 @@ public final class BindingRepository implements BatchStore {
         }
 
         public boolean isEmpty() {
-            return this.tags.isEmpty() && this.condition == null;
+            return this.tags.isEmpty() && this.condition == null && !this.invalid;
+        }
+
+        /** 条件是否处于"配置损坏、已隔离"状态。 */
+        public boolean invalid() {
+            return this.invalid;
         }
 
         void read(JsonObject object) {
@@ -285,9 +303,13 @@ public final class BindingRepository implements BatchStore {
             }
             JsonElement conditionElement = object.get("condition");
             if (conditionElement != null && conditionElement.isJsonPrimitive()) {
-                ConditionNode node = ConditionCodec.readValidated(conditionElement.getAsString());
+                String raw = conditionElement.getAsString();
+                ConditionNode node = ConditionCodec.readValidated(raw);
                 if (node == null) {
-                    LOGGER.warn("bindings.json 中存在非法或超限的条件，已按无绑定读取");
+                    // 隔离为配置错误：保留原文并让判定按不满足处理，绝不退化成“无绑定放行”。
+                    this.invalid = true;
+                    this.invalidCondition = raw == null ? "" : raw.trim();
+                    LOGGER.warn("bindings.json 中存在非法或超限的条件，已隔离为配置错误（不会放行）");
                 } else {
                     this.condition = node;
                 }
@@ -303,8 +325,9 @@ public final class BindingRepository implements BatchStore {
                 array.add(tag.id());
             }
             object.add("tags", array);
-            if (this.condition != null) {
-                object.addProperty("condition", ConditionCodec.write(this.condition));
+            if (this.condition != null || this.invalid) {
+                // 损坏条件按原样回写，管理员修复前不丢数据、不静默删除绑定。
+                object.addProperty("condition", this.invalid ? this.invalidCondition : ConditionCodec.write(this.condition));
                 object.addProperty("strategy", this.strategy.key());
                 if (!this.lockReason.isBlank()) {
                     object.addProperty("lockReason", this.lockReason);

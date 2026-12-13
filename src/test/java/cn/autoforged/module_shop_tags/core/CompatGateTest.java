@@ -19,7 +19,7 @@ class CompatGateTest {
         assertEquals(CompatGate.State.COMPAT_DISABLED, CompatGate.evaluate(() -> false));
         CompatGate.Result result = CompatGate.check(() -> false);
         assertFalse(result.enabled());
-        assertTrue(result.detail().contains("1.6.0"));
+        assertTrue(result.detail().contains("1.7.0"));
     }
 
     @Test

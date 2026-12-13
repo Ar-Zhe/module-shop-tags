@@ -36,6 +36,22 @@ class RequestDedupeTest {
     }
 
     @Test
+    void sameIdDifferentDigestIsConflict() {
+        RequestDedupe dedupe = new RequestDedupe();
+        assertEquals(RequestDedupe.Claim.NEW, dedupe.claim(PLAYER, "req-1", "aaa", 0L));
+        assertEquals(RequestDedupe.Claim.DUPLICATE, dedupe.claim(PLAYER, "req-1", "aaa", 100L));
+        assertEquals(RequestDedupe.Claim.CONFLICT, dedupe.claim(PLAYER, "req-1", "bbb", 200L));
+    }
+
+    @Test
+    void releaseAllowsRetryAfterFailure() {
+        RequestDedupe dedupe = new RequestDedupe();
+        assertEquals(RequestDedupe.Claim.NEW, dedupe.claim(PLAYER, "req-1", "aaa", 0L));
+        dedupe.release(PLAYER, "req-1");
+        assertEquals(RequestDedupe.Claim.NEW, dedupe.claim(PLAYER, "req-1", "aaa", 500L));
+    }
+
+    @Test
     void capacityStaysBounded() {
         RequestDedupe dedupe = new RequestDedupe();
         for (int i = 0; i < RequestDedupe.CAPACITY * 3; i++) {

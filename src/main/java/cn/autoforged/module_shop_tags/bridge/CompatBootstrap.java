@@ -31,7 +31,7 @@ public final class CompatBootstrap {
 
     /** 模组构造时调用一次。 */
     public static void bootstrap() {
-        CompatGate.Result result = CompatGate.check(() -> ApiVersion.atLeast(1, 6));
+        CompatGate.Result result = CompatGate.check(() -> ApiVersion.atLeast(1, 7));
         state = result.state();
         detail = result.detail();
         if (result.enabled()) {

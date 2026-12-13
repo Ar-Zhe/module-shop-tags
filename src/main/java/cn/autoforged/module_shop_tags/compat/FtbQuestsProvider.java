@@ -3,10 +3,13 @@ package cn.autoforged.module_shop_tags.compat;
 import cn.autoforged.module_shop_tags.core.model.TagKey;
 import java.lang.reflect.Method;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
@@ -48,6 +51,48 @@ public final class FtbQuestsProvider implements TagProvider {
     @Override
     public boolean available() {
         return present();
+    }
+
+    /**
+     * 所有已定义任务的完成标签及标题（不依赖玩家进度），供阶段图选择器直接挑选。
+     * 未安装 FTB Quests 或读取失败时返回空表，不影响其它来源。
+     */
+    public static Map<TagKey, String> knownQuestTitles() {
+        Map<TagKey, String> out = new LinkedHashMap<>();
+        if (!present()) {
+            return out;
+        }
+        try {
+            Class<?> apiClass = Class.forName(API);
+            Object api = apiClass.getMethod("api").invoke(null);
+            Object file = api.getClass().getMethod("getQuestFile", boolean.class).invoke(api, false);
+            if (file == null) {
+                return out;
+            }
+            List<?> chapters = (List<?>) file.getClass().getMethod("getAllChapters").invoke(file);
+            for (Object chapter : chapters) {
+                List<?> quests = (List<?>) chapter.getClass().getMethod("getQuests").invoke(chapter);
+                for (Object quest : quests) {
+                    String code = (String) quest.getClass().getMethod("getCodeString").invoke(quest);
+                    if (code == null || code.isBlank()) {
+                        continue;
+                    }
+                    String title = "";
+                    try {
+                        Object value = quest.getClass().getMethod("getTitle").invoke(quest);
+                        if (value instanceof Component component) {
+                            title = component.getString();
+                        }
+                    } catch (Throwable ignored) {
+                        title = "";
+                    }
+                    out.put(TagKey.of(SOURCE, "done:" + code), title.isBlank() ? code : title);
+                }
+            }
+        } catch (Throwable throwable) {
+            // 任务标题只是选择器的便利信息；读取失败时保持空表，不阻断阶段图。
+        }
+        return out;
     }
 
     @Override

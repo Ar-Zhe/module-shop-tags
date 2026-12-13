@@ -39,6 +39,7 @@ public final class ClientTagPanelReceiver {
                 case "batch_result" -> ClientBatchState.applyResult(snapshot);
                 case "dimension_config", "dimension_result", "player_tags", "access_test" -> ClientDimensionState.apply(snapshot);
                 case "binding", "binding_result" -> ClientBindingState.apply(snapshot);
+                case "tag_result" -> ClientTagResultState.apply(snapshot);
                 default -> ClientTagPanelState.apply(snapshot);
             }
         } catch (Exception exception) {
